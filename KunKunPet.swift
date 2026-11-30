@@ -1,5 +1,6 @@
 import Cocoa
 import ApplicationServices
+import ScreenCaptureKit
 
 enum PetState {
     case idle
@@ -204,6 +205,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     var state: PetState = .idle
     var autoWalk: Bool = true
+    var avoidText: Bool = true
+    var lastTextCheckTime: Date = .distantPast
+    var isCheckingText: Bool = false
+    var isEscapingText: Bool = false
+    var escapeTarget: NSPoint? = nil
     var direction: CGFloat = 1.0
     var tick: Double = 0
     var actionEndTime: Date?
@@ -241,13 +247,26 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         showBubble("全民制作人们大家好 🏀", duration: 3.0)
     }
 
-    private func setupKeyboardMonitor() {
-        // Request Input Monitoring & Accessibility permissions so global keyDown works
-        if !CGPreflightListenEventAccess() {
-            CGRequestListenEventAccess()
+    private func logDebug(_ msg: String) {
+        let line = "\(Date()): \(msg)\n"
+        if let data = line.data(using: .utf8) {
+            let url = URL(fileURLWithPath: "/tmp/kunkun_key.log")
+            if FileManager.default.fileExists(atPath: url.path),
+               let fh = try? FileHandle(forWritingTo: url) {
+                fh.seekToEndOfFile()
+                fh.write(data)
+                fh.closeFile()
+            } else {
+                try? data.write(to: url)
+            }
         }
-        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(opts)
+    }
+
+    private func setupKeyboardMonitor() {
+        let listenOK = CGPreflightListenEventAccess()
+        let axOK = AXIsProcessTrusted()
+        let screenOK = CGPreflightScreenCaptureAccess()
+        logDebug("start: listenOK=\(listenOK), axOK=\(axOK), screenOK=\(screenOK)")
 
         // Primary: CGEventTap (most reliable for global keyDown on macOS)
         let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
@@ -255,7 +274,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if let tap = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
             place: .headInsertEventTap,
-            options: .listenOnly,
+            options: .defaultTap,
             eventsOfInterest: mask,
             callback: { _, type, event, userInfo in
                 if type == .keyDown, let userInfo = userInfo {
@@ -272,8 +291,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
             CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
             CGEvent.tapEnable(tap: tap, enable: true)
+            logDebug("CGEventTap created OK")
         } else {
-            // Fallback: retained NSEvent global monitor
+            logDebug("CGEventTap returned nil, using NSEvent fallback")
             self.globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] _ in
                 DispatchQueue.main.async {
                     self?.onUserKeyPress()
@@ -374,6 +394,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     self.isDragging = false
                     if !self.movedDuringDrag {
                         self.triggerRandomAction()
+                    } else if self.avoidText {
+                        self.checkUnderSelfAndEscapeAsync()
                     }
                 }
             case .rightMouseDown:
@@ -399,6 +421,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let hasPerm = (eventTap != nil)
         let permTitle = hasPerm ? "✅ 全局打字监听运行中" : "⚠️ 未获键盘权限（点此去「输入监控」重新勾选）"
         menu.addItem(withTitle: permTitle, action: #selector(openInputMonitoringSettings), keyEquivalent: "")
+        let avoidTitle = avoidText ? "👀 智能避让文字：开" : "👀 智能避让文字：关"
+        menu.addItem(withTitle: avoidTitle, action: #selector(toggleAvoidText), keyEquivalent: "")
         menu.addItem(withTitle: "🚶 桌面溜达", action: #selector(doWalk), keyEquivalent: "")
         menu.addItem(withTitle: "🧍 原地待机", action: #selector(doIdle), keyEquivalent: "")
         menu.addItem(NSMenuItem.separator())
@@ -431,6 +455,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         state = .dance
         actionEndTime = Date().addingTimeInterval(4.0)
         showBubble("鸡你太美~ 🐥", duration: 3.0)
+    }
+
+    @objc func toggleAvoidText() {
+        avoidText.toggle()
+        if avoidText && !CGPreflightScreenCaptureAccess() {
+            CGRequestScreenCaptureAccess()
+        }
+        showBubble(avoidText ? "已开启文字避让 👀" : "已关闭文字避让", duration: 2.0)
     }
 
     @objc func openInputMonitoringSettings() {
@@ -588,13 +620,42 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             petView.currentImage = walkFrames.isEmpty ? nil : walkFrames[idx]
             petView.bobOffset = CGFloat(abs(sin(tick * 4.5)) * 1.5)
             petView.tiltAngle = 0
+
+            // If escaping text toward a 2D blank target, walk smoothly straight there
+            if isEscapingText, let target = escapeTarget {
+                var origin = window.frame.origin
+                let dx = target.x - origin.x
+                let dy = target.y - origin.y
+                let dist = hypot(dx, dy)
+                if dist <= 4.0 {
+                    window.setFrameOrigin(target)
+                    isEscapingText = false
+                    escapeTarget = nil
+                    state = .idle
+                    nextIdleWalkSwitch = Date().addingTimeInterval(Double.random(in: 15.0...25.0))
+                } else {
+                    let speed: CGFloat = 2.6
+                    origin.x += (dx / dist) * speed
+                    origin.y += (dy / dist) * speed
+                    petView.faceLeft = dx < 0
+                    window.setFrameOrigin(origin)
+                }
+                break
+            }
+
             petView.faceLeft = direction < 0
 
-            let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+            // Periodically check desktop pixels ahead asynchronously to avoid walking over text
+            if avoidText && !isCheckingText && Date().timeIntervalSince(lastTextCheckTime) > 0.35 {
+                lastTextCheckTime = Date()
+                checkTextAheadAsync()
+            }
+
+            let screenFrame = (window.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
             var origin = window.frame.origin
             origin.x += direction * 1.0
-            if origin.x + petSize >= screenFrame.maxX {
-                origin.x = screenFrame.maxX - petSize
+            if origin.x + window.frame.width >= screenFrame.maxX {
+                origin.x = screenFrame.maxX - window.frame.width
                 direction = -1.0
             } else if origin.x <= screenFrame.minX {
                 origin.x = screenFrame.minX
@@ -630,6 +691,250 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         petView.needsDisplay = true
+    }
+
+    private func checkUnderSelfAndEscapeAsync() {
+        guard CGPreflightScreenCaptureAccess(), let screen = (window.screen ?? NSScreen.main), !isCheckingText else { return }
+        let sFrame = screen.frame
+        let vFrame = screen.visibleFrame
+        let winFrame = window.frame
+        let winNum = CGWindowID(window.windowNumber)
+        let curPetSize = petSize
+        isCheckingText = true
+
+        Task {
+            defer {
+                DispatchQueue.main.async { self.isCheckingText = false }
+            }
+            guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+                  let display = content.displays.first(where: { $0.frame.intersects(sFrame) }) ?? content.displays.first else {
+                return
+            }
+            let excluded = content.windows.filter { $0.windowID == winNum }
+            let filter = SCContentFilter(display: display, excludingWindows: excluded)
+
+            // Capture full display once at 1/2 scale for fast 2D blank-spot search
+            let mapW = max(160, Int(display.frame.width / 2))
+            let mapH = max(100, Int(display.frame.height / 2))
+            let cfg = SCStreamConfiguration()
+            cfg.width = mapW
+            cfg.height = mapH
+            cfg.showsCursor = false
+
+            guard let cgImg = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) else {
+                return
+            }
+
+            var gray = [UInt8](repeating: 0, count: mapW * mapH)
+            let cs = CGColorSpaceCreateDeviceGray()
+            guard let ctx = CGContext(data: &gray, width: mapW, height: mapH, bitsPerComponent: 8, bytesPerRow: mapW, space: cs, bitmapInfo: CGImageAlphaInfo.none.rawValue) else {
+                return
+            }
+            ctx.draw(cgImg, in: CGRect(x: 0, y: 0, width: mapW, height: mapH))
+
+            let scaleX = CGFloat(mapW) / display.frame.width
+            let scaleY = CGFloat(mapH) / display.frame.height
+
+            func densityAt(appKitOrigin: NSPoint) -> Double {
+                let bodyCenterX = appKitOrigin.x + winFrame.width / 2 - sFrame.minX
+                let bodyCenterY_cg = sFrame.height - (appKitOrigin.y + 12 + curPetSize / 2 - sFrame.minY)
+                let boxW = Int(curPetSize * 0.8 * scaleX)
+                let boxH = Int(curPetSize * 0.8 * scaleY)
+                let x1 = max(0, min(mapW - 2, Int(bodyCenterX * scaleX) - boxW / 2))
+                let y1 = max(0, min(mapH - 2, Int(bodyCenterY_cg * scaleY) - boxH / 2))
+                let x2 = max(x1 + 1, min(mapW - 1, x1 + boxW))
+                let y2 = max(y1 + 1, min(mapH - 1, y1 + boxH))
+                var edges = 0
+                let total = (x2 - x1) * (y2 - y1)
+                for y in y1..<y2 {
+                    let row = y * mapW
+                    let nextRow = (y + 1) * mapW
+                    for x in x1..<x2 {
+                        let c = Int(gray[row + x])
+                        if abs(c - Int(gray[row + x + 1])) > 14 || abs(c - Int(gray[nextRow + x])) > 14 {
+                            edges += 1
+                        }
+                    }
+                }
+                return Double(edges) / Double(max(1, total))
+            }
+
+            let curDense = densityAt(appKitOrigin: winFrame.origin)
+            guard curDense > 0.010 else { return }
+
+            // Search 2D grid around current position for the nearest blank area
+            var bestPoint: NSPoint? = nil
+            var bestScore: Double = Double.greatestFiniteMagnitude
+            let step: CGFloat = 48
+            let minX = vFrame.minX
+            let maxX = vFrame.maxX - winFrame.width
+            let minY = vFrame.minY
+            let maxY = vFrame.maxY - winFrame.height
+
+            var y = minY
+            while y <= maxY {
+                var x = minX
+                while x <= maxX {
+                    let cand = NSPoint(x: x, y: y)
+                    let dist = hypot(x - winFrame.origin.x, y - winFrame.origin.y)
+                    if dist >= 40 && dist <= 700 {
+                        let d = densityAt(appKitOrigin: cand)
+                        // Strongly prefer truly blank spots (d < 0.005), then shortest distance
+                        let score = (d <= 0.005 ? 0.0 : d * 20000.0) + Double(dist)
+                        if score < bestScore {
+                            bestScore = score
+                            bestPoint = cand
+                        }
+                    }
+                    x += step
+                }
+                y += step
+            }
+
+            if let target = bestPoint {
+                DispatchQueue.main.async {
+                    self.escapeTarget = target
+                    self.isEscapingText = true
+                    self.state = .walk
+                    self.actionEndTime = nil
+                    self.nextIdleWalkSwitch = Date().addingTimeInterval(15.0)
+                    self.showBubble("哎呀挡着字了，我去空白处~", duration: 2.2)
+                }
+            }
+        }
+    }
+
+    private func checkIfEscapedTextAsync() {
+        guard CGPreflightScreenCaptureAccess(), let screen = NSScreen.main else { return }
+        let screenH = screen.frame.height
+        let winFrame = window.frame
+        let winNum = CGWindowID(window.windowNumber)
+        let curPetSize = petSize
+        isCheckingText = true
+
+        Task {
+            defer {
+                DispatchQueue.main.async { self.isCheckingText = false }
+            }
+            guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+                  let display = content.displays.first else {
+                return
+            }
+            let excluded = content.windows.filter { $0.windowID == winNum }
+            let filter = SCContentFilter(display: display, excludingWindows: excluded)
+
+            let sampleW: CGFloat = max(48, curPetSize * 0.7)
+            let sampleH: CGFloat = max(48, curPetSize * 0.7)
+            let sampleY_cg = screenH - (winFrame.minY + 12) - sampleH
+            let selfX = winFrame.midX - sampleW / 2
+
+            let selfDense = await self.measureEdgeDensity(filter: filter, rect: CGRect(x: selfX, y: sampleY_cg, width: sampleW, height: sampleH), displayFrame: display.frame)
+            if selfDense <= 0.004 {
+                DispatchQueue.main.async {
+                    self.isEscapingText = false
+                    self.state = .idle
+                    self.nextIdleWalkSwitch = Date().addingTimeInterval(Double.random(in: 15.0...25.0))
+                }
+            }
+        }
+    }
+
+    private func checkTextAheadAsync() {
+        guard CGPreflightScreenCaptureAccess(), let screen = NSScreen.main else { return }
+        let screenH = screen.frame.height
+        let winFrame = window.frame
+        let winNum = CGWindowID(window.windowNumber)
+        let curDir = direction
+        let curPetSize = petSize
+        isCheckingText = true
+
+        Task {
+            defer {
+                DispatchQueue.main.async { self.isCheckingText = false }
+            }
+            guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+                  let display = content.displays.first else {
+                return
+            }
+            let excluded = content.windows.filter { $0.windowID == winNum }
+            let filter = SCContentFilter(display: display, excludingWindows: excluded)
+
+            let sampleW: CGFloat = 48
+            let sampleH: CGFloat = 64
+            let sampleY_cg = screenH - (winFrame.minY + 12) - sampleH
+
+            let aheadX = curDir > 0 ? (winFrame.midX + curPetSize * 0.35) : (winFrame.midX - curPetSize * 0.35 - sampleW)
+            let behindX = curDir > 0 ? (winFrame.midX - curPetSize * 0.35 - sampleW) : (winFrame.midX + curPetSize * 0.35)
+
+            let aheadDense = await self.measureEdgeDensity(filter: filter, rect: CGRect(x: aheadX, y: sampleY_cg, width: sampleW, height: sampleH), displayFrame: display.frame)
+            if aheadDense > 0.04 {
+                let behindDense = await self.measureEdgeDensity(filter: filter, rect: CGRect(x: behindX, y: sampleY_cg, width: sampleW, height: sampleH), displayFrame: display.frame)
+                DispatchQueue.main.async {
+                    guard self.state == .walk else { return }
+                    if behindDense <= 0.04 {
+                        self.direction *= -1
+                        self.petView.faceLeft = self.direction < 0
+                    } else {
+                        self.state = .idle
+                        self.nextIdleWalkSwitch = Date().addingTimeInterval(Double.random(in: 12.0...20.0))
+                    }
+                }
+            }
+        }
+    }
+
+    private func measureEdgeDensity(filter: SCContentFilter, rect: CGRect, displayFrame: CGRect) async -> Double {
+        // Convert global CG rect to display-local coordinates and clamp inside display bounds
+        let localRect = CGRect(
+            x: max(0, min(displayFrame.width - 16, rect.origin.x - displayFrame.origin.x)),
+            y: max(0, min(displayFrame.height - 16, rect.origin.y - displayFrame.origin.y)),
+            width: min(rect.width, displayFrame.width),
+            height: min(rect.height, displayFrame.height)
+        )
+        let w = max(16, Int(localRect.width))
+        let h = max(16, Int(localRect.height))
+        let cfg = SCStreamConfiguration()
+        cfg.sourceRect = localRect
+        cfg.width = w
+        cfg.height = h
+        cfg.showsCursor = false
+
+        let cgImg: CGImage
+        do {
+            cgImg = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+        } catch {
+            self.logDebug("captureImage error: \(error.localizedDescription)")
+            return 0.0
+        }
+
+        var gray = [UInt8](repeating: 0, count: w * h)
+        let colorSpace = CGColorSpaceCreateDeviceGray()
+        guard let ctx = CGContext(
+            data: &gray,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ) else {
+            return 0.0
+        }
+        ctx.draw(cgImg, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+        var edgeCount = 0
+        let total = (w - 1) * (h - 1)
+        for y in 0..<(h - 1) {
+            for x in 0..<(w - 1) {
+                let c = Int(gray[y * w + x])
+                let r = Int(gray[y * w + x + 1])
+                let b = Int(gray[(y + 1) * w + x])
+                if abs(c - r) > 15 || abs(c - b) > 15 {
+                    edgeCount += 1
+                }
+            }
+        }
+        return Double(edgeCount) / Double(max(1, total))
     }
 }
 
