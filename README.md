@@ -1,17 +1,20 @@
 # KunKunPet 坤坤桌宠
 
-用 Swift 和 AppKit 编写的 macOS 桌宠。角色以透明悬浮窗口显示，支持待机眨眼、眼神跟随、走路、打篮球、唱跳和随键盘输入打字。
+用 Swift 和 AppKit 编写的 macOS 桌宠。角色以透明悬浮窗口显示，支持待机眨眼、眼神跟随、走路、打篮球、唱跳、随键盘输入打字，以及避让文字密集区域。
 
 ## 启动与操作
 
-双击 `KunKunPet.app`，或在终端执行：
+当前内置 App 适用于 Apple Silicon Mac，最低系统版本为 macOS 26.0。
+
+下载仓库后双击 `KunKunPet.app`，或在终端执行：
 
 ```bash
-cd /Users/bytedance/.gemini/antigravity/scratch/kunkun-pet
+git clone https://github.com/kimchou825/kunkun-pet.git
+cd kunkun-pet
 open KunKunPet.app
 ```
 
-当前内置可执行文件适用于 Apple Silicon Mac。程序启动后出现在屏幕底部，菜单栏显示篮球图标，不显示 Dock 图标。
+程序启动后出现在屏幕底部，菜单栏显示篮球图标，不显示 Dock 图标。
 
 | 操作 | 效果 |
 | --- | --- |
@@ -19,7 +22,8 @@ open KunKunPet.app
 | 拖动桌宠 | 移动位置，拖动期间播放唱跳动作 |
 | 右击桌宠或点击菜单栏篮球图标 | 打开动作、大小、位置和退出菜单 |
 | 选择“桌面溜达” | 开启自动活动，穿插走路、篮球、唱跳和待机 |
-| 选择“原地待机” | 停止自动活动，保留点击和打字互动 |
+| 选择“原地待机” | 停止随机活动，保留点击、打字互动和文字避让 |
+| 选择“智能避让文字” | 开关遮挡检测与自动避让，默认开启 |
 | 选择“模拟打字演示” | 连续播放打字动作，便于检查素材 |
 | 选择“调整大小” | 切换 92、116、160 三档尺寸，默认 116 |
 | 选择“回到屏幕底部中央” | 将桌宠移回主屏幕底部 |
@@ -29,15 +33,28 @@ open KunKunPet.app
 
 ## 开启键盘互动
 
-首次启动会请求输入监控和辅助功能权限。在“系统设置 → 隐私与安全”的对应列表中启用 KunKunPet，然后退出并重新打开程序。
+在“系统设置 → 隐私与安全”的“输入监控”和“辅助功能”列表中添加并启用 KunKunPet，然后退出并重新打开程序。菜单中的键盘权限项可打开“输入监控”设置。
 
 全局按键通过 `CGEventTap` 监听，创建失败时尝试 `NSEvent` 全局监听。按键事件触发打字动作，代码不读取按键文本。没有全局监听权限时，可用“模拟打字演示”检查动作。
+
+## 开启文字避让
+
+在“系统设置 → 隐私与安全”中，为 KunKunPet 开启屏幕录制权限，然后重启程序。也可以先关闭再开启菜单中的“智能避让文字”，触发权限请求。
+
+程序通过 ScreenCaptureKit 截取屏幕画面，排除桌宠自身，再比较相邻像素的亮度差，寻找线条和文字密集区域。截图在本机内存中分析。
+
+- 待机时约每 1.5 秒检查脚下区域，拖动结束后也会检查。如果遮挡区域较密集，就在周围 700 点范围内寻找较空的位置并走过去。
+- 普通行走时约每 0.35 秒检查前方。前方密集而后方较空时掉头，两侧都密集时停下。
+- 避让时有 35% 的概率显示随机台词。
+
+没有屏幕录制权限时，避让检测跳过，其他互动继续运行。若希望桌宠完全留在原地，同时选择“原地待机”并关闭“智能避让文字”。
 
 ## 项目文件
 
 | 路径 | 用途 |
 | --- | --- |
 | `KunKunPet.swift` | 窗口、绘制、动作切换、输入监听和菜单逻辑 |
+| `build.sh` | 编译、使用本机开发证书签名并重启 App |
 | `assets/` | 编辑和保存单帧 PNG 素材 |
 | `sprite-sheet-16-white.png` | 16 格白底动作合图，供切帧使用 |
 | `KunKunPet.app/Contents/MacOS/KunKunPet` | App 实际运行的可执行文件 |
@@ -79,7 +96,7 @@ open KunKunPet.app
 3. 同步到 App 内置目录，重新进行本机签名并启动：
 
 ```bash
-cd /Users/bytedance/.gemini/antigravity/scratch/kunkun-pet
+cd kunkun-pet
 cp assets/*.png KunKunPet.app/Contents/Resources/assets/
 codesign --force --sign - KunKunPet.app
 open KunKunPet.app
@@ -89,23 +106,36 @@ open KunKunPet.app
 
 ## 编译代码
 
-安装 Xcode Command Line Tools 后，在现有项目目录中编译。先通过桌宠菜单退出正在运行的程序。
+安装 Xcode Command Line Tools 后，在项目目录中编译。`build.sh` 使用名为 `KunKunPet Dev` 的本机代码签名证书，编译后退出并重新启动桌宠。脚本不复制外层素材，替换图片时先同步：
 
 ```bash
-cd /Users/bytedance/.gemini/antigravity/scratch/kunkun-pet
+cd kunkun-pet
+cp assets/*.png KunKunPet.app/Contents/Resources/assets/
+./build.sh
+```
+
+没有该证书时，可用以下命令编译并做临时签名。先通过桌宠菜单退出正在运行的程序。
+
+```bash
+cd kunkun-pet
 xcrun swiftc -O KunKunPet.swift \
 	-framework Cocoa \
 	-framework ApplicationServices \
+	-framework ScreenCaptureKit \
 	-o KunKunPet.app/Contents/MacOS/KunKunPet
 cp assets/*.png KunKunPet.app/Contents/Resources/assets/
 codesign --force --sign - KunKunPet.app
 open KunKunPet.app
 ```
 
-编译使用本机默认架构。修改 `KunKunPet.swift` 后，需重新编译才能在 App 中生效。
+编译使用本机默认架构。修改 `KunKunPet.swift` 后，需重新编译才能在 App 中生效。临时签名或更换签名身份后，可能需要在系统设置中重新添加 App 并授权。
+
+键盘监听启动状态和截图失败信息写入 `/tmp/kunkun_key.log`。
 
 ## 已知限制
 
 - 眼神跟随的眼睛位置按当前 256×256 待机图写在 `drawTrackedPupils` 中。更换脸部位置后，需要同步调整坐标并重新编译。
-- 自动行走边界和位置重置使用主屏幕的可用区域，未实现跨屏行走。
+- 避让依据像素边缘密度，不识别文字内容；图片和复杂背景也可能触发避让，候选位置不保证完全空白。
+- 普通行走边界使用桌宠所在屏幕，位置重置使用主屏幕；前方检测仍使用主屏幕，未完整支持多屏避让。
+- `build.sh` 依赖本机的 `KunKunPet Dev` 证书，证书不随仓库提供。
 - 菜单栏菜单在键盘监听初始化前创建，权限状态文字可能过时。右击桌宠会重新生成菜单；实际监听效果可通过在其他应用中打字确认。

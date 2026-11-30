@@ -804,7 +804,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     self.state = .walk
                     self.actionEndTime = nil
                     self.nextIdleWalkSwitch = Date().addingTimeInterval(15.0)
-                    self.showBubble("哎呀挡着字了，我去空白处~", duration: 2.2)
+                    if Double.random(in: 0..<1) < 0.35 {
+                        let escapeQuotes = ["你干嘛~哎哟", "小黑子别推我", "只因你太美 🏀", "练习时长两年半", "鸡你太美~"]
+                        self.showBubble(escapeQuotes.randomElement() ?? "你干嘛~哎哟", duration: 2.0)
+                    }
                 }
             }
         }
