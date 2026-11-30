@@ -615,6 +615,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
             petView.bobOffset = 0
             petView.tiltAngle = 0
+
+            // Periodically check if screen content scrolled/changed under the pet
+            if avoidText && !isCheckingText && Date().timeIntervalSince(lastTextCheckTime) > 1.5 {
+                lastTextCheckTime = Date()
+                checkUnderSelfAndEscapeAsync()
+            }
         case .walk:
             let idx = Int(tick * 4.5) % max(1, walkFrames.count)
             petView.currentImage = walkFrames.isEmpty ? nil : walkFrames[idx]
