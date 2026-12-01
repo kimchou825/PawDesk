@@ -63,10 +63,10 @@ class PetView: NSView {
     }
 
     private func drawTrackedPupils(in imgRect: NSRect, winOrigin: NSPoint) {
-        // Normalized eye centers from new 256x256 idle_0.png (y flipped for AppKit bottom-left origin)
+        // Eye centers in the 256x256 overalls idle image, converted to AppKit coordinates.
         let eyes: [(nx: CGFloat, ny: CGFloat, maxRX: CGFloat, maxRY: CGFloat)] = [
-            (91.0 / 256.0, 1.0 - 86.5 / 256.0, 7.0 / 256.0, 7.5 / 256.0),
-            (124.0 / 256.0, 1.0 - 86.5 / 256.0, 7.5 / 256.0, 7.5 / 256.0)
+            (109.0 / 256.0, 1.0 - 93.0 / 256.0, 5.0 / 256.0, 6.5 / 256.0),
+            (142.0 / 256.0, 1.0 - 93.0 / 256.0, 5.0 / 256.0, 6.5 / 256.0)
         ]
         let pupilW = imgRect.width * (12.0 / 256.0)
         let pupilH = imgRect.height * (12.5 / 256.0)
@@ -200,6 +200,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var idleEyesImg: NSImage?
     var typeFrames: [NSImage] = []
     var walkFrames: [NSImage] = []
+    var moveUpFrames: [NSImage] = []
+    var moveDownFrames: [NSImage] = []
     var basketballFrames: [NSImage] = []
     var danceFrames: [NSImage] = []
 
@@ -341,7 +343,21 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         idleFrames = loadSeq("idle", count: 2)
         idleEyesImg = NSImage(contentsOfFile: "\(assetsDir)/idle_0_eyes.png")
         typeFrames = loadSeq("type", count: 2)
-        walkFrames = loadSeq("walk", count: 4)
+        // Side-walk artwork faces left. Normalize it to the renderer's right-facing baseline.
+        walkFrames = loadSeq("walk", count: 4).map { image in
+            NSImage(size: image.size, flipped: false) { rect in
+                NSGraphicsContext.saveGraphicsState()
+                defer { NSGraphicsContext.restoreGraphicsState() }
+                let mirror = NSAffineTransform()
+                mirror.translateX(by: rect.minX + rect.maxX, yBy: 0)
+                mirror.scaleX(by: -1, yBy: 1)
+                mirror.concat()
+                image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
+                return true
+            }
+        }
+        moveUpFrames = loadSeq("move_up", count: 4)
+        moveDownFrames = loadSeq("move_down", count: 4)
         basketballFrames = loadSeq("bball", count: 4)
         danceFrames = loadSeq("dance", count: 4)
     }
@@ -638,12 +654,22 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     isEscapingText = false
                     escapeTarget = nil
                     state = .idle
+                    petView.currentImage = idleEyesImg ?? idleFrames.first
+                    petView.bobOffset = 0
+                    petView.faceLeft = false
                     nextIdleWalkSwitch = Date().addingTimeInterval(Double.random(in: 15.0...25.0))
                 } else {
                     let speed: CGFloat = 2.6
                     origin.x += (dx / dist) * speed
                     origin.y += (dy / dist) * speed
-                    petView.faceLeft = dx < 0
+                    if abs(dy) > abs(dx) {
+                        let frames = dy > 0 ? moveUpFrames : moveDownFrames
+                        let frameIndex = Int(tick * 4.5) % max(1, frames.count)
+                        petView.currentImage = frames.isEmpty ? idleFrames.first : frames[frameIndex]
+                        petView.faceLeft = false
+                    } else {
+                        petView.faceLeft = dx < 0
+                    }
                     window.setFrameOrigin(origin)
                 }
                 break

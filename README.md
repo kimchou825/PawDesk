@@ -1,6 +1,6 @@
 # KunKunPet 坤坤桌宠
 
-用 Swift 和 AppKit 编写的 macOS 桌宠。角色以透明悬浮窗口显示，支持待机眨眼、眼神跟随、走路、打篮球、唱跳、随键盘输入打字，以及避让文字密集区域。
+用 Swift 和 AppKit 编写的 macOS 桌宠。角色以透明悬浮窗口显示，支持待机眨眼、眼神跟随、走路、打篮球、唱跳、随键盘输入打字，以及避让文字密集区域。角色统一穿黑色上衣、白色背带、灰色背带裤和黑鞋。
 
 ## 启动与操作
 
@@ -45,6 +45,7 @@ open KunKunPet.app
 
 - 待机时约每 1.5 秒检查脚下区域，拖动结束后也会检查。如果遮挡区域较密集，就在周围 700 点范围内寻找较空的位置并走过去。
 - 普通行走时约每 0.35 秒检查前方。前方密集而后方较空时掉头，两侧都密集时停下。
+- 避让目标的竖直距离大于水平距离时，向上播放背面迈步帧，向下播放正面迈步帧；以水平移动为主时播放左右走路帧。抵达目标后恢复待机。
 - 避让时有 35% 的概率显示随机台词。
 
 没有屏幕录制权限时，避让检测跳过，其他互动继续运行。若希望桌宠完全留在原地，同时选择“原地待机”并关闭“智能避让文字”。
@@ -56,7 +57,7 @@ open KunKunPet.app
 | `KunKunPet.swift` | 窗口、绘制、动作切换、输入监听和菜单逻辑 |
 | `build.sh` | 编译、使用本机开发证书签名并重启 App |
 | `assets/` | 编辑和保存单帧 PNG 素材 |
-| `sprite-sheet-16-white.png` | 16 格白底动作合图，供切帧使用 |
+| `sprite-sheet-24.png` | 24 格透明底动作合图，供切帧使用 |
 | `KunKunPet.app/Contents/MacOS/KunKunPet` | App 实际运行的可执行文件 |
 | `KunKunPet.app/Contents/Resources/assets/` | App 优先读取的素材目录 |
 | `KunKunPet.app/Contents/Info.plist` | App 名称、标识和后台菜单栏应用配置 |
@@ -71,18 +72,22 @@ open KunKunPet.app
 | --- | --- | --- |
 | 待机 | `idle_0.png` 睁眼，`idle_1.png` 眨眼 | 2 |
 | 打字 | `type_0.png`、`type_1.png`，左右手交替按键 | 2 |
-| 走路 | `walk_0.png` 至 `walk_3.png`，默认朝右 | 4 |
+| 走路 | `walk_0.png` 至 `walk_3.png`，原图朝左，程序按移动方向镜像 | 4 |
 | 篮球 | `bball_0.png` 至 `bball_3.png` | 4 |
 | 唱跳 | `dance_0.png` 至 `dance_3.png` | 4 |
+| 向上移动 | `move_up_0.png` 至 `move_up_3.png`，背面向上迈步 | 4 |
+| 向下移动 | `move_down_0.png` 至 `move_down_3.png`，正面向下迈步 | 4 |
 | 眼神跟随底图 | `idle_0_eyes.png`，供程序叠加可移动瞳孔 | 1 |
 
-16 格合图按以下顺序切分：
+24 格合图按以下顺序切分：
 
 ```text
 第 1 行：idle_0   idle_1   type_0   type_1
 第 2 行：walk_0   walk_1   walk_2   walk_3
 第 3 行：bball_0  bball_1  bball_2  bball_3
 第 4 行：dance_0  dance_1  dance_2  dance_3
+第 5 行：move_up_0    move_up_1    move_up_2    move_up_3
+第 6 行：move_down_0  move_down_1  move_down_2  move_down_3
 ```
 
 `idle_0_eyes.png` 需要另行准备，保留眼白并去掉原瞳孔，程序在其上绘制随鼠标移动的瞳孔。缺少这张图时，待机使用 `idle_0.png`。缺少全部打字帧时，程序在待机图上绘制键盘和交替敲击的爪子。
