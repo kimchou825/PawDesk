@@ -330,23 +330,31 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let screenOK = CGPreflightScreenCaptureAccess()
         logDebug("start: listenOK=\(listenOK), axOK=\(axOK), screenOK=\(screenOK)")
 
-        // Primary: CGEventTap (most reliable for global keyDown on macOS)
+        // Primary: CGEventTap (.listenOnly only needs Input Monitoring; fallback to .defaultTap if Accessibility is granted)
         let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
         let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+        let tapCallback: CGEventTapCallBack = { _, type, event, userInfo in
+            if type == .keyDown, let userInfo = userInfo {
+                let delegate = Unmanaged<AppDelegate>.fromOpaque(userInfo).takeUnretainedValue()
+                DispatchQueue.main.async {
+                    delegate.onUserKeyPress()
+                }
+            }
+            return Unmanaged.passUnretained(event)
+        }
         if let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .listenOnly,
+            eventsOfInterest: mask,
+            callback: tapCallback,
+            userInfo: selfPtr
+        ) ?? CGEvent.tapCreate(
             tap: .cgSessionEventTap,
             place: .headInsertEventTap,
             options: .defaultTap,
             eventsOfInterest: mask,
-            callback: { _, type, event, userInfo in
-                if type == .keyDown, let userInfo = userInfo {
-                    let delegate = Unmanaged<AppDelegate>.fromOpaque(userInfo).takeUnretainedValue()
-                    DispatchQueue.main.async {
-                        delegate.onUserKeyPress()
-                    }
-                }
-                return Unmanaged.passUnretained(event)
-            },
+            callback: tapCallback,
             userInfo: selfPtr
         ) {
             self.eventTap = tap
