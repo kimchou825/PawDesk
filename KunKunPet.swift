@@ -208,16 +208,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var state: PetState = .idle
     var autoWalk: Bool = true
     var avoidText: Bool = true
+    var followMouseScreen: Bool = true
+    var mouseOtherScreenSince: Date? = nil
     var lastTextCheckTime: Date = .distantPast
     var isCheckingText: Bool = false
     var isEscapingText: Bool = false
     var escapeTarget: NSPoint? = nil
+    var walkWaypoints: [NSPoint] = []
     var direction: CGFloat = 1.0
     var tick: Double = 0
     var actionEndTime: Date?
     var typingEndTime: Date?
     var typingHand: Int = 0
-    var demoTypingTimer: Timer?
     var globalKeyMonitor: Any?
     var eventTap: CFMachPort?
     var nextIdleWalkSwitch: Date = Date().addingTimeInterval(Double.random(in: 12...20))
@@ -240,6 +242,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         "全民制作人们大家好"
     ]
 
+    let githubRepo = "kimchou825/kunkun-pet"
+    var isCheckingUpdate: Bool = false
+
+    var currentVersion: String {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
+            ?? (Bundle.main.infoDictionary?["CFBundleVersion"] as? String)
+            ?? "1.0"
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         loadAssets()
         setupWindow()
@@ -247,6 +258,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         setupKeyboardMonitor()
         startLoop()
         showBubble("全民制作人们大家好 🏀", duration: 3.0)
+        // Silent background update check 3 seconds after launch
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+            self?.checkForUpdates(manual: false)
+        }
     }
 
     private func logDebug(_ msg: String) {
@@ -433,12 +448,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         menu.addItem(withTitle: "🏀 打篮球", action: #selector(doBasketball), keyEquivalent: "")
         menu.addItem(withTitle: "🕺 铁山靠 / 唱跳", action: #selector(doDance), keyEquivalent: "")
-        menu.addItem(withTitle: "⌨️ 模拟打字演示", action: #selector(doTypingDemo), keyEquivalent: "")
         let hasPerm = (eventTap != nil)
         let permTitle = hasPerm ? "✅ 全局打字监听运行中" : "⚠️ 未获键盘权限（点此去「输入监控」重新勾选）"
         menu.addItem(withTitle: permTitle, action: #selector(openInputMonitoringSettings), keyEquivalent: "")
         let avoidTitle = avoidText ? "👀 智能避让文字：开" : "👀 智能避让文字：关"
         menu.addItem(withTitle: avoidTitle, action: #selector(toggleAvoidText), keyEquivalent: "")
+        let followTitle = followMouseScreen ? "🖥️ 自动跨屏跟随：开" : "🖥️ 自动跨屏跟随：关"
+        menu.addItem(withTitle: followTitle, action: #selector(toggleFollowMouseScreen), keyEquivalent: "")
         menu.addItem(withTitle: "🚶 桌面溜达", action: #selector(doWalk), keyEquivalent: "")
         menu.addItem(withTitle: "🧍 原地待机", action: #selector(doIdle), keyEquivalent: "")
         menu.addItem(NSMenuItem.separator())
@@ -451,7 +467,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         sizeItem.submenu = sizeMenu
         menu.addItem(sizeItem)
 
+        menu.addItem(withTitle: "📍 召唤到当前鼠标屏幕", action: #selector(summonToMouseScreen), keyEquivalent: "")
         menu.addItem(withTitle: "📍 回到屏幕底部中央", action: #selector(resetPosition), keyEquivalent: "")
+        menu.addItem(withTitle: "🔄 检查更新 (当前 v\(currentVersion))", action: #selector(checkUpdatesManual), keyEquivalent: "")
         menu.addItem(NSMenuItem.separator())
         menu.addItem(withTitle: "❌ 退出坤坤桌宠", action: #selector(quitApp), keyEquivalent: "q")
         return menu
@@ -481,23 +499,76 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         showBubble(avoidText ? "已开启文字避让 👀" : "已关闭文字避让", duration: 2.0)
     }
 
+    @objc func toggleFollowMouseScreen() {
+        followMouseScreen.toggle()
+        showBubble(followMouseScreen ? "已开启自动跨屏跟随 🖥️" : "已关闭自动跨屏跟随", duration: 2.0)
+    }
+
+    private func startWalking(to target: NSPoint, on targetScreen: NSScreen?) {
+        let curScreen = window.screen ?? NSScreen.main
+        var points: [NSPoint] = []
+
+        if let cur = curScreen, let tgt = targetScreen, cur != tgt {
+            let cf = cur.frame
+            let tf = tgt.frame
+            let winW = window.frame.width
+            let winH = window.frame.height
+
+            // Check horizontal adjacency (side-by-side monitors)
+            let overlapMinY = max(cur.visibleFrame.minY, tgt.visibleFrame.minY)
+            let overlapMaxY = min(cur.visibleFrame.maxY - winH, tgt.visibleFrame.maxY - winH)
+            if abs(cf.maxX - tf.minX) <= 20 || abs(tf.maxX - cf.minX) <= 20 {
+                let portalY: CGFloat
+                if overlapMaxY >= overlapMinY {
+                    portalY = max(overlapMinY, min(overlapMaxY, window.frame.origin.y))
+                } else {
+                    portalY = tgt.visibleFrame.minY + 10
+                }
+                let goingRight = tf.minX >= cf.maxX - 20
+                let curEdgeX = goingRight ? (cf.maxX - winW) : cf.minX
+                let tgtEdgeX = goingRight ? tf.minX : (tf.maxX - winW)
+                points.append(NSPoint(x: curEdgeX, y: portalY))
+                points.append(NSPoint(x: tgtEdgeX, y: portalY))
+            } else if abs(cf.maxY - tf.minY) <= 20 || abs(tf.maxY - cf.minY) <= 20 {
+                // Vertical adjacency (top/bottom stacked monitors)
+                let overlapMinX = max(cur.visibleFrame.minX, tgt.visibleFrame.minX)
+                let overlapMaxX = min(cur.visibleFrame.maxX - winW, tgt.visibleFrame.maxX - winW)
+                let portalX: CGFloat
+                if overlapMaxX >= overlapMinX {
+                    portalX = max(overlapMinX, min(overlapMaxX, window.frame.origin.x))
+                } else {
+                    portalX = tgt.visibleFrame.midX - winW / 2
+                }
+                let goingUp = tf.minY >= cf.maxY - 20
+                let curEdgeY = goingUp ? (cf.maxY - winH) : cf.minY
+                let tgtEdgeY = goingUp ? tf.minY : (tf.maxY - winH)
+                points.append(NSPoint(x: portalX, y: curEdgeY))
+                points.append(NSPoint(x: portalX, y: tgtEdgeY))
+            }
+        }
+        points.append(target)
+
+        walkWaypoints = Array(points.dropFirst())
+        escapeTarget = points.first
+        isEscapingText = true
+        state = .walk
+        actionEndTime = nil
+        nextIdleWalkSwitch = Date().addingTimeInterval(25.0)
+    }
+
+    @objc func summonToMouseScreen() {
+        let mouse = NSEvent.mouseLocation
+        let targetScreen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main
+        guard let vFrame = targetScreen?.visibleFrame else { return }
+        let target = NSPoint(x: vFrame.midX - window.frame.width / 2, y: vFrame.minY + 12)
+        startWalking(to: target, on: targetScreen)
+        showBubble("我来这块屏陪你啦 🏀", duration: 2.0)
+    }
+
     @objc func openInputMonitoringSettings() {
         CGRequestListenEventAccess()
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
             NSWorkspace.shared.open(url)
-        }
-    }
-
-    @objc func doTypingDemo() {
-        demoTypingTimer?.invalidate()
-        showBubble("疯狂敲代码中 ⌨️", duration: 2.5)
-        var taps = 0
-        demoTypingTimer = Timer.scheduledTimer(withTimeInterval: 0.14, repeats: true) { [weak self] timer in
-            self?.onUserKeyPress()
-            taps += 1
-            if taps >= 18 {
-                timer.invalidate()
-            }
         }
     }
 
@@ -532,6 +603,170 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func quitApp() {
         NSApp.terminate(nil)
+    }
+
+    @objc func checkUpdatesManual() {
+        checkForUpdates(manual: true)
+    }
+
+    private func isVersion(_ remote: String, newerThan local: String) -> Bool {
+        let rParts = remote.trimmingCharacters(in: CharacterSet(charactersIn: "vV ")).split(separator: ".").compactMap { Int($0) }
+        let lParts = local.trimmingCharacters(in: CharacterSet(charactersIn: "vV ")).split(separator: ".").compactMap { Int($0) }
+        let count = max(rParts.count, lParts.count)
+        for i in 0..<count {
+            let r = i < rParts.count ? rParts[i] : 0
+            let l = i < lParts.count ? lParts[i] : 0
+            if r != l { return r > l }
+        }
+        return false
+    }
+
+    private func checkForUpdates(manual: Bool) {
+        guard !isCheckingUpdate else { return }
+        isCheckingUpdate = true
+        if manual {
+            showBubble("正在检查更新...", duration: 2.0)
+        }
+        guard let url = URL(string: "https://api.github.com/repos/\(githubRepo)/releases/latest") else {
+            isCheckingUpdate = false
+            return
+        }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        req.setValue("KunKunPet/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+
+        URLSession.shared.dataTask(with: req) { [weak self] data, _, error in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isCheckingUpdate = false
+                if let error = error {
+                    if manual {
+                        self.showAlert(title: "检查更新失败", message: "无法连接 GitHub：\(error.localizedDescription)")
+                    }
+                    return
+                }
+                guard let data = data,
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let tagName = json["tag_name"] as? String else {
+                    if manual {
+                        self.showAlert(title: "检查更新失败", message: "未获取到有效的 Release 版本信息。")
+                    }
+                    return
+                }
+
+                let releaseNotes = (json["body"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let htmlURL = (json["html_url"] as? String) ?? "https://github.com/\(self.githubRepo)/releases"
+                let assets = (json["assets"] as? [[String: Any]]) ?? []
+                let zipAsset = assets.first(where: { ($0["name"] as? String)?.lowercased().hasSuffix(".zip") == true })
+                let zipURLStr = zipAsset?["browser_download_url"] as? String
+
+                if self.isVersion(tagName, newerThan: self.currentVersion) {
+                    self.showBubble("发现新版本 \(tagName) 🎉", duration: 4.0)
+                    let alert = NSAlert()
+                    alert.messageText = "发现坤坤桌宠新版本 \(tagName)"
+                    alert.informativeText = "当前版本：v\(self.currentVersion)\n最新版本：\(tagName)\n\n" + (releaseNotes.isEmpty ? "点击下方按钮即可自动下载并重启更新。" : releaseNotes)
+                    alert.alertStyle = .informational
+                    if zipURLStr != nil {
+                        alert.addButton(withTitle: "立即一键更新")
+                    } else {
+                        alert.addButton(withTitle: "打开下载页面")
+                    }
+                    alert.addButton(withTitle: "稍后再说")
+                    NSApp.activate(ignoringOtherApps: true)
+                    let resp = alert.runModal()
+                    if resp == .alertFirstButtonReturn {
+                        if let z = zipURLStr, let dlURL = URL(string: z) {
+                            self.downloadAndInstallUpdate(from: dlURL, versionTag: tagName)
+                        } else if let pageURL = URL(string: htmlURL) {
+                            NSWorkspace.shared.open(pageURL)
+                        }
+                    }
+                } else if manual {
+                    self.showBubble("已是最新版本 v\(self.currentVersion) ✅", duration: 2.5)
+                    self.showAlert(title: "已是最新版本", message: "当前版本 v\(self.currentVersion) 已经是最新版本（远端最新：\(tagName)）。")
+                }
+            }
+        }.resume()
+    }
+
+    private func showAlert(title: String, message: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: "好的")
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
+    }
+
+    private func downloadAndInstallUpdate(from url: URL, versionTag: String) {
+        showBubble("正在下载 \(versionTag)...", duration: 15.0)
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 120)
+        req.setValue("KunKunPet/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+
+        URLSession.shared.downloadTask(with: req) { [weak self] tempURL, _, error in
+            let fm = FileManager.default
+            let workDir = fm.temporaryDirectory.appendingPathComponent("KunKunPet-update-\(UUID().uuidString)")
+            let zip = workDir.appendingPathComponent("update.zip")
+            let extracted = workDir.appendingPathComponent("extracted")
+            let newApp = extracted.appendingPathComponent("KunKunPet.app")
+            do {
+                if let error { throw error }
+                guard let tempURL else { throw CocoaError(.fileReadNoSuchFile) }
+                try fm.createDirectory(at: extracted, withIntermediateDirectories: true)
+                // URLSession removes its temporary file when this callback returns.
+                try fm.moveItem(at: tempURL, to: zip)
+                let unzip = Process()
+                unzip.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+                unzip.arguments = ["-xk", zip.path, extracted.path]
+                try unzip.run()
+                unzip.waitUntilExit()
+                guard unzip.terminationStatus == 0,
+                      let bundle = Bundle(url: newApp),
+                      bundle.bundleIdentifier == Bundle.main.bundleIdentifier,
+                      let executable = bundle.executablePath,
+                      fm.isExecutableFile(atPath: executable) else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+            } catch {
+                try? fm.removeItem(at: workDir)
+                DispatchQueue.main.async {
+                    self?.showAlert(title: "准备更新失败", message: error.localizedDescription)
+                }
+                return
+            }
+
+            DispatchQueue.main.async {
+                guard let self else {
+                    try? fm.removeItem(at: workDir)
+                    return
+                }
+                let currentApp = Bundle.main.bundleURL
+                do {
+                    let replacementDir = try fm.url(
+                        for: .itemReplacementDirectory, in: .userDomainMask,
+                        appropriateFor: currentApp, create: true
+                    )
+                    defer { try? fm.removeItem(at: replacementDir) }
+                    let stagedApp = replacementDir.appendingPathComponent("KunKunPet.app")
+                    try fm.copyItem(at: newApp, to: stagedApp)
+                    _ = try fm.replaceItemAt(currentApp, withItemAt: stagedApp, options: .usingNewMetadataOnly)
+                } catch {
+                    try? fm.removeItem(at: workDir)
+                    self.showAlert(title: "安装更新失败", message: error.localizedDescription)
+                    return
+                }
+                try? fm.removeItem(at: workDir)
+                let reopen = Process()
+                reopen.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                reopen.arguments = ["-n", currentApp.path]
+                do {
+                    try reopen.run()
+                    NSApp.terminate(nil)
+                } catch {
+                    self.showAlert(title: "更新已安装", message: "请重新打开 KunKunPet。")
+                }
+            }
+        }.resume()
     }
 
     private func triggerRandomAction() {
@@ -637,6 +872,29 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 lastTextCheckTime = Date()
                 checkUnderSelfAndEscapeAsync()
             }
+
+            // Cross-screen follow: if user's mouse stays on another monitor for > 4s, walk over to join them
+            if followMouseScreen && NSScreen.screens.count > 1 && actionEndTime == nil && typingEndTime == nil {
+                let mouse = NSEvent.mouseLocation
+                if let mouseScreen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }),
+                   let petScreen = window.screen,
+                   mouseScreen != petScreen {
+                    if let since = mouseOtherScreenSince {
+                        if Date().timeIntervalSince(since) > 4.0 {
+                            mouseOtherScreenSince = nil
+                            let vFrame = mouseScreen.visibleFrame
+                            let targetX = max(vFrame.minX + 10, min(vFrame.maxX - window.frame.width - 10, mouse.x - window.frame.width / 2))
+                            let targetY = vFrame.minY + 14
+                            startWalking(to: NSPoint(x: targetX, y: targetY), on: mouseScreen)
+                            showBubble("我也来这块屏啦 🖥️", duration: 2.0)
+                        }
+                    } else {
+                        mouseOtherScreenSince = Date()
+                    }
+                } else {
+                    mouseOtherScreenSince = nil
+                }
+            }
         case .walk:
             let idx = Int(tick * 4.5) % max(1, walkFrames.count)
             petView.currentImage = walkFrames.isEmpty ? nil : walkFrames[idx]
@@ -651,13 +909,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 let dist = hypot(dx, dy)
                 if dist <= 4.0 {
                     window.setFrameOrigin(target)
-                    isEscapingText = false
-                    escapeTarget = nil
-                    state = .idle
-                    petView.currentImage = idleEyesImg ?? idleFrames.first
-                    petView.bobOffset = 0
-                    petView.faceLeft = false
-                    nextIdleWalkSwitch = Date().addingTimeInterval(Double.random(in: 15.0...25.0))
+                    if !walkWaypoints.isEmpty {
+                        escapeTarget = walkWaypoints.removeFirst()
+                    } else {
+                        isEscapingText = false
+                        escapeTarget = nil
+                        state = .idle
+                        petView.currentImage = idleEyesImg ?? idleFrames.first
+                        petView.bobOffset = 0
+                        petView.faceLeft = false
+                        nextIdleWalkSwitch = Date().addingTimeInterval(Double.random(in: 15.0...25.0))
+                    }
                 } else {
                     let speed: CGFloat = 2.6
                     origin.x += (dx / dist) * speed
@@ -683,15 +945,32 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 checkTextAheadAsync()
             }
 
-            let screenFrame = (window.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+            // Multi-monitor seamless walking: cross onto adjacent screens only if Y also overlaps
+            let curScreen = window.screen ?? NSScreen.main
+            let curVisible = curScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
             var origin = window.frame.origin
-            origin.x += direction * 1.0
-            if origin.x + window.frame.width >= screenFrame.maxX {
-                origin.x = screenFrame.maxX - window.frame.width
-                direction = -1.0
-            } else if origin.x <= screenFrame.minX {
-                origin.x = screenFrame.minX
-                direction = 1.0
+            origin.x += direction * 1.2
+
+            let probeX = direction > 0 ? (origin.x + window.frame.width) : origin.x
+            let probeY = origin.y + window.frame.height / 2
+            let nextScreen = NSScreen.screens.first(where: { $0.frame.contains(NSPoint(x: probeX, y: probeY)) })
+
+            if let targetScreen = nextScreen {
+                if targetScreen != curScreen {
+                    // Smoothly clamp Y into the new monitor's visible vertical range
+                    let v = targetScreen.visibleFrame
+                    if origin.y < v.minY { origin.y = v.minY + 6 }
+                    if origin.y + window.frame.height > v.maxY { origin.y = v.maxY - window.frame.height - 6 }
+                }
+            } else {
+                // Reached an edge with no screen directly adjacent at this height: bounce back
+                if origin.x + window.frame.width >= curVisible.maxX {
+                    origin.x = curVisible.maxX - window.frame.width
+                    direction = -1.0
+                } else if origin.x <= curVisible.minX {
+                    origin.x = curVisible.minX
+                    direction = 1.0
+                }
             }
             window.setFrameOrigin(origin)
         case .basketball:
@@ -725,10 +1004,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         petView.needsDisplay = true
     }
 
+    private func displayID(for screen: NSScreen) -> CGDirectDisplayID? {
+        return (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+    }
+
     private func checkUnderSelfAndEscapeAsync() {
         guard CGPreflightScreenCaptureAccess(), let screen = (window.screen ?? NSScreen.main), !isCheckingText else { return }
         let sFrame = screen.frame
         let vFrame = screen.visibleFrame
+        let targetDisplayID = displayID(for: screen)
         let winFrame = window.frame
         let winNum = CGWindowID(window.windowNumber)
         let curPetSize = petSize
@@ -739,7 +1023,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.async { self.isCheckingText = false }
             }
             guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
-                  let display = content.displays.first(where: { $0.frame.intersects(sFrame) }) ?? content.displays.first else {
+                  let display = content.displays.first(where: { $0.displayID == targetDisplayID }) ?? content.displays.first else {
                 return
             }
             let excluded = content.windows.filter { $0.windowID == winNum }
@@ -875,8 +1159,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func checkTextAheadAsync() {
-        guard CGPreflightScreenCaptureAccess(), let screen = NSScreen.main else { return }
-        let screenH = screen.frame.height
+        guard CGPreflightScreenCaptureAccess(), let screen = (window.screen ?? NSScreen.main) else { return }
+        let sFrame = screen.frame
+        let targetDisplayID = displayID(for: screen)
         let winFrame = window.frame
         let winNum = CGWindowID(window.windowNumber)
         let curDir = direction
@@ -888,7 +1173,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.async { self.isCheckingText = false }
             }
             guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
-                  let display = content.displays.first else {
+                  let display = content.displays.first(where: { $0.displayID == targetDisplayID }) ?? content.displays.first else {
                 return
             }
             let excluded = content.windows.filter { $0.windowID == winNum }
@@ -896,10 +1181,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
             let sampleW: CGFloat = 48
             let sampleH: CGFloat = 64
-            let sampleY_cg = screenH - (winFrame.minY + 12) - sampleH
+            let localY_cg = sFrame.height - (winFrame.minY - sFrame.minY + 12) - sampleH
+            let sampleY_cg = display.frame.minY + localY_cg
 
-            let aheadX = curDir > 0 ? (winFrame.midX + curPetSize * 0.35) : (winFrame.midX - curPetSize * 0.35 - sampleW)
-            let behindX = curDir > 0 ? (winFrame.midX - curPetSize * 0.35 - sampleW) : (winFrame.midX + curPetSize * 0.35)
+            let localAheadX = (curDir > 0 ? (winFrame.midX + curPetSize * 0.35) : (winFrame.midX - curPetSize * 0.35 - sampleW)) - sFrame.minX
+            let localBehindX = (curDir > 0 ? (winFrame.midX - curPetSize * 0.35 - sampleW) : (winFrame.midX + curPetSize * 0.35)) - sFrame.minX
+            let aheadX = display.frame.minX + localAheadX
+            let behindX = display.frame.minX + localBehindX
 
             let aheadDense = await self.measureEdgeDensity(filter: filter, rect: CGRect(x: aheadX, y: sampleY_cg, width: sampleW, height: sampleH), displayFrame: display.frame)
             if aheadDense > 0.04 {
