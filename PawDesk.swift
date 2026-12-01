@@ -936,7 +936,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             let workDir = fm.temporaryDirectory.appendingPathComponent("PawDesk-update-\(UUID().uuidString)")
             let zip = workDir.appendingPathComponent("update.zip")
             let extracted = workDir.appendingPathComponent("extracted")
-            let newApp = extracted.appendingPathComponent("PawDesk.app")
+            var foundAppURL: URL? = nil
             do {
                 if let error { throw error }
                 guard let tempURL else { throw CocoaError(.fileReadNoSuchFile) }
@@ -948,9 +948,22 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 unzip.arguments = ["-xk", zip.path, extracted.path]
                 try unzip.run()
                 unzip.waitUntilExit()
-                guard unzip.terminationStatus == 0,
+                guard unzip.terminationStatus == 0 else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                if let enumerator = fm.enumerator(atPath: extracted.path) {
+                    while let item = enumerator.nextObject() as? String {
+                        if item.hasSuffix("PawDesk.app") || item.hasSuffix("KunKunPet.app") {
+                            foundAppURL = extracted.appendingPathComponent(item)
+                            break
+                        }
+                    }
+                }
+                let allowedIDs: Set<String> = ["com.local.pawdesk", "com.local.kunkunpet"]
+                guard let newApp = foundAppURL,
                       let bundle = Bundle(url: newApp),
-                      bundle.bundleIdentifier == Bundle.main.bundleIdentifier,
+                      let bid = bundle.bundleIdentifier,
+                      allowedIDs.contains(bid),
                       let executable = bundle.executablePath,
                       fm.isExecutableFile(atPath: executable) else {
                     throw CocoaError(.fileReadCorruptFile)
@@ -964,7 +977,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
 
             DispatchQueue.main.async {
-                guard let self else {
+                guard let self, let newApp = foundAppURL else {
                     try? fm.removeItem(at: workDir)
                     return
                 }
