@@ -627,44 +627,78 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if manual {
             showBubble("正在检查更新...", duration: 2.0)
         }
-        guard let url = URL(string: "https://api.github.com/repos/\(githubRepo)/releases/latest") else {
+        // Use GitHub web /releases/latest redirect (zero API rate limit on shared corporate IPs!)
+        guard let latestURL = URL(string: "https://github.com/\(githubRepo)/releases/latest") else {
             isCheckingUpdate = false
             return
         }
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        var req = URLRequest(url: latestURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
         req.setValue("KunKunPet/\(currentVersion)", forHTTPHeaderField: "User-Agent")
-        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
 
-        URLSession.shared.dataTask(with: req) { [weak self] data, _, error in
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                self.isCheckingUpdate = false
-                if let error = error {
+        URLSession.shared.dataTask(with: req) { [weak self] _, response, error in
+            guard let self = self else { return }
+            if let error = error {
+                DispatchQueue.main.async {
+                    self.isCheckingUpdate = false
                     if manual {
                         self.showAlert(title: "检查更新失败", message: "无法连接 GitHub：\(error.localizedDescription)")
                     }
-                    return
                 }
-                guard let data = data,
-                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let tagName = json["tag_name"] as? String else {
+                return
+            }
+            guard let finalURL = response?.url,
+                  finalURL.path.contains("/releases/tag/"),
+                  let tagName = finalURL.path.components(separatedBy: "/releases/tag/").last?.components(separatedBy: "/").first,
+                  !tagName.isEmpty else {
+                DispatchQueue.main.async {
+                    self.isCheckingUpdate = false
                     if manual {
                         self.showAlert(title: "检查更新失败", message: "未获取到有效的 Release 版本信息。")
                     }
-                    return
                 }
+                return
+            }
 
-                let releaseNotes = (json["body"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let htmlURL = (json["html_url"] as? String) ?? "https://github.com/\(self.githubRepo)/releases"
-                let assets = (json["assets"] as? [[String: Any]]) ?? []
-                let zipAsset = assets.first(where: { ($0["name"] as? String)?.lowercased().hasSuffix(".zip") == true })
-                let zipURLStr = zipAsset?["browser_download_url"] as? String
+            let htmlURL = finalURL.absoluteString
+            if !self.isVersion(tagName, newerThan: self.currentVersion) {
+                DispatchQueue.main.async {
+                    self.isCheckingUpdate = false
+                    if manual {
+                        self.showBubble("已是最新版本 v\(self.currentVersion) ✅", duration: 2.5)
+                        self.showAlert(title: "已是最新版本", message: "当前版本 v\(self.currentVersion) 已经是最新版本（远端最新：\(tagName)）。")
+                    }
+                }
+                return
+            }
 
-                if self.isVersion(tagName, newerThan: self.currentVersion) {
+            // Fetch expanded_assets HTML to find the .zip download link (also zero API rate limit)
+            let assetsURLStr = "https://github.com/\(self.githubRepo)/releases/expanded_assets/\(tagName)"
+            guard let assetsURL = URL(string: assetsURLStr) else {
+                DispatchQueue.main.async { self.isCheckingUpdate = false }
+                return
+            }
+            var assetReq = URLRequest(url: assetsURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
+            assetReq.setValue("KunKunPet/\(self.currentVersion)", forHTTPHeaderField: "User-Agent")
+
+            URLSession.shared.dataTask(with: assetReq) { [weak self] data, _, _ in
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.isCheckingUpdate = false
+
+                    var zipURLStr: String? = nil
+                    if let data = data, let html = String(data: data, encoding: .utf8) {
+                        let pattern = #"href="(/[^"]+/releases/download/[^"]+\.zip)""#
+                        if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+                           let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+                           let range = Range(match.range(at: 1), in: html) {
+                            zipURLStr = "https://github.com" + String(html[range])
+                        }
+                    }
+
                     self.showBubble("发现新版本 \(tagName) 🎉", duration: 4.0)
                     let alert = NSAlert()
                     alert.messageText = "发现坤坤桌宠新版本 \(tagName)"
-                    alert.informativeText = "当前版本：v\(self.currentVersion)\n最新版本：\(tagName)\n\n" + (releaseNotes.isEmpty ? "点击下方按钮即可自动下载并重启更新。" : releaseNotes)
+                    alert.informativeText = "当前版本：v\(self.currentVersion)\n最新版本：\(tagName)\n\n点击下方按钮即可自动下载并重启更新。"
                     alert.alertStyle = .informational
                     if zipURLStr != nil {
                         alert.addButton(withTitle: "立即一键更新")
@@ -681,11 +715,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                             NSWorkspace.shared.open(pageURL)
                         }
                     }
-                } else if manual {
-                    self.showBubble("已是最新版本 v\(self.currentVersion) ✅", duration: 2.5)
-                    self.showAlert(title: "已是最新版本", message: "当前版本 v\(self.currentVersion) 已经是最新版本（远端最新：\(tagName)）。")
                 }
-            }
+            }.resume()
         }.resume()
     }
 
