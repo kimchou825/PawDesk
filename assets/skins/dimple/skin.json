@@ -1,0 +1,120 @@
+{
+  "name": "小酒窝（灵能百分百）",
+  "menuBarIcon": "👻",
+  "menuBarIconImage": "menubar_icon.png",
+  "greeting": "不错的早晨啊，伙伴",
+  "action1Title": "👋 热情打招呼",
+  "action1Prefix": "greet",
+  "action1Quote": "不错的早晨啊，伙伴",
+  "action1Style": "normal",
+  "action2Title": "😈 恶灵黑化颜艺",
+  "action2Prefix": "evil",
+  "action2Quote": "嘿嘿嘿…别小看上级恶灵！",
+  "action2Style": "evil",
+  "quotes": [
+    "不错的早晨啊，伙伴",
+    "要不要跟我一起成为神？",
+    "我可是上级恶灵啊！",
+    "交给我小酒窝就对了",
+    "嘿嘿嘿，计划天衣无缝…",
+    "茂夫，今天也要加油啊",
+    "别无视本大爷啊喂！",
+    "这副身体迟早借来一用",
+    "……行吧，随便你咯"
+  ],
+  "escapeQuotes": [
+    "啧，字太密了，先挪个窝",
+    "挡住我观察人类了",
+    "本大爷才不是在躲字呢",
+    "这儿太挤，换个清净地儿"
+  ],
+  "crossScreenQuotes": [
+    "本大爷来这边屏巡逻啦",
+    "去哪都跟着你，伙伴",
+    "喂，别把本大爷落下了！",
+    "跨屏飘移，轻轻松松"
+  ],
+  "eyes": {
+    "left": [99.5, 134.2, 8.5, 2.6],
+    "right": [158.5, 133.7, 8.5, 2.5],
+    "pupilSize": [5.2, 5.2],
+    "leftClip": [87.0, 129.0, 25.0, 10.0],
+    "rightClip": [146.0, 128.8, 25.0, 9.4]
+  },
+  "extraActions": [
+    {
+      "id": "god",
+      "title": "✨ 神树黄金小酒窝",
+      "prefix": "god",
+      "frameCount": 4,
+      "fps": 4.8,
+      "duration": 4.5,
+      "style": "float",
+      "randomWeight": 1,
+      "quotes": [
+        "我已经成为真正的神了 ✨",
+        "快向神树小酒窝膜拜吧！",
+        "感受到这股神圣灵压了吗",
+        "哈哈哈哈！神的力量！"
+      ]
+    },
+    {
+      "id": "shock",
+      "title": "😱 吓到变形飙冷汗",
+      "prefix": "shock",
+      "frameCount": 4,
+      "fps": 9.0,
+      "duration": 3.2,
+      "style": "shock",
+      "randomWeight": 0,
+      "quotes": [
+        "喂喂喂别戳了！！",
+        "你和茂夫一样可怕啊！",
+        "住手！灵体要被打散了！",
+        "师匠别撒盐啊喂！！"
+      ]
+    },
+    {
+      "id": "doodle",
+      "title": "😐 ONE 极简敷衍脸",
+      "prefix": "doodle",
+      "frameCount": 1,
+      "fps": 2.0,
+      "duration": 3.2,
+      "style": "calm",
+      "randomWeight": 1,
+      "quotes": [
+        "……行吧，随便你咯",
+        "本大爷已经懒得吐槽了",
+        "就这？你认真的吗？"
+      ]
+    },
+    {
+      "id": "sprout",
+      "title": "🌱 神树嫩芽彩蛋",
+      "prefix": "sprout",
+      "frameCount": 2,
+      "fps": 1.2,
+      "duration": 5.5,
+      "style": "float",
+      "randomWeight": 0,
+      "quotes": [
+        "偶尔也休息一下吧，伙伴 🌱",
+        "只要活着，总会再见面的",
+        "别太勉强自己啊，茂夫"
+      ]
+    }
+  ],
+  "dragPrefix": "drag",
+  "dragQuotes": [
+    "幹！！！",
+    "轻点拽！灵体要散架了！",
+    "放开本大爷的头顶啊！！"
+  ],
+  "sleepPrefix": "sleep",
+  "sleepQuote": "呼…呼…（摸鱼中）",
+  "wakeQuote": "唔！谁在敲键盘？",
+  "autoSleepSeconds": 60.0,
+  "rapidClickActionId": "shock",
+  "floatIdle": true
+}

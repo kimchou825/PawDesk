@@ -93,6 +93,13 @@ Place an optional `skin.json` inside `<skin-id>/skin.json`. Every field is optio
   - `left`: `[centerX, centerY, maxHorizontalTravel, maxVerticalTravel]`
   - `right`: `[centerX, centerY, maxHorizontalTravel, maxVerticalTravel]`
   - `pupilSize`: `[width, height]`
+  - `leftClip` / `rightClip` *(optional)*: `[x, y, width, height]` clip rects on the 256×256 canvas to keep pupils strictly inside flat-topped or half-lidded eyes.
+- `extraActions` *(optional)*: Array of additional skin-specific actions beyond `action1`/`action2`. Each object supports `id`, `title`, `prefix`, `frameCount` (default `4`), `fps` (default `4.8`), `duration` (default `4.0`), `quotes`, `style` (`"normal"` | `"evil"` | `"float"` | `"shock"` | `"calm"`), and `randomWeight` (default `1`; `0` for menu / rapid-click only).
+- `action1Style` / `action2Style` *(optional)*: Animation motion style for Action 1 / Action 2 (`"normal"` | `"evil"` | `"float"` | `"shock"` | `"calm"`).
+- `dragPrefix` / `dragQuotes` *(optional)*: Dedicated drag animation frames (`<prefix>_0..N.png`) and drag speech bubbles (falls back to Action 2 when omitted).
+- `sleepPrefix` / `sleepQuote` / `wakeQuote` / `autoSleepSeconds` *(optional)*: Idle sleep animation frames, menu trigger, and automatic sleep after N seconds of inactivity.
+- `rapidClickActionId` *(optional)*: Action `id` from `extraActions` triggered when the user clicks the pet 4 times within 2.4 seconds.
+- `floatIdle` *(optional)*: Enables gentle floating hover motion during idle and walk (ideal for ghosts/spirits/flying pets).
 
 ---
 

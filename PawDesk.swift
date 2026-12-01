@@ -6,6 +6,31 @@ struct SkinEyeConfig: Codable {
     var left: [Double]?      // [cx, cy, maxRX, maxRY] on 256x256 canvas
     var right: [Double]?     // [cx, cy, maxRX, maxRY] on 256x256 canvas
     var pupilSize: [Double]? // [w, h] on 256x256 canvas
+    var leftClip: [Double]?  // Optional [x, y, w, h] sclera clip rect on 256x256 canvas (top-left origin)
+    var rightClip: [Double]? // Optional [x, y, w, h] sclera clip rect on 256x256 canvas (top-left origin)
+}
+
+struct SkinExtraActionConfig: Codable {
+    var id: String?
+    var title: String
+    var prefix: String
+    var frameCount: Int?
+    var fps: Double?
+    var duration: Double?
+    var quotes: [String]?
+    var style: String?       // "normal" | "evil" | "float" | "shock" | "calm"
+    var randomWeight: Int?   // Default 1; set 0 for menu / rapid-click only
+}
+
+struct LoadedExtraAction {
+    let id: String
+    let title: String
+    let frames: [NSImage]
+    let fps: Double
+    let duration: TimeInterval
+    let quotes: [String]
+    let style: String
+    let randomWeight: Int
 }
 
 struct SkinConfig: Codable {
@@ -16,13 +41,25 @@ struct SkinConfig: Codable {
     var action1Title: String?     // Shown in menu ONLY if action1 frames exist
     var action1Prefix: String?    // Default "bball" (also checks "action1")
     var action1Quote: String?
+    var action1Style: String?     // Optional motion style: "normal" | "evil" | "float" | "shock" | "calm"
     var action2Title: String?     // Shown in menu ONLY if action2 frames exist
     var action2Prefix: String?    // Default "dance" (also checks "action2")
     var action2Quote: String?
+    var action2Style: String?     // Optional motion style: "normal" | "evil" | "float" | "shock" | "calm"
     var quotes: [String]?
     var escapeQuotes: [String]?
     var crossScreenQuotes: [String]?
     var eyes: SkinEyeConfig?
+    // Optional extended capabilities (100% backward compatible when omitted)
+    var extraActions: [SkinExtraActionConfig]?
+    var dragPrefix: String?
+    var dragQuotes: [String]?
+    var sleepPrefix: String?
+    var sleepQuote: String?
+    var wakeQuote: String?
+    var autoSleepSeconds: Double?
+    var rapidClickActionId: String?
+    var floatIdle: Bool?
 }
 
 struct SkinEntry {
@@ -32,11 +69,13 @@ struct SkinEntry {
     let config: SkinConfig?
 }
 
-enum PetState {
+enum PetState: Equatable {
     case idle
     case walk
     case basketball
     case dance
+    case extraAction(Int)
+    case sleep
     case typing
 }
 
@@ -44,6 +83,7 @@ class PetView: NSView {
     var currentImage: NSImage?
     var faceLeft: Bool = false
     var bobOffset: CGFloat = 0
+    var shakeOffsetX: CGFloat = 0
     var tiltAngle: CGFloat = 0
     var bubbleText: String?
     var trackEyes: Bool = false
@@ -60,7 +100,7 @@ class PetView: NSView {
         dirtyRect.fill()
 
         let imgSize = min(bounds.width - 8, bounds.height - 44)
-        let imgX = (bounds.width - imgSize) / 2
+        let imgX = (bounds.width - imgSize) / 2 + shakeOffsetX
         let imgRect = NSRect(x: imgX, y: 6 + bobOffset, width: imgSize, height: imgSize)
 
         if let img = currentImage {
@@ -101,12 +141,12 @@ class PetView: NSView {
         let lrx = CGFloat(l.count > 2 ? l[2] : 5.0), lry = CGFloat(l.count > 3 ? l[3] : 6.5)
         let rcx = CGFloat(r.count > 0 ? r[0] : 142.0), rcy = CGFloat(r.count > 1 ? r[1] : 93.0)
         let rrx = CGFloat(r.count > 2 ? r[2] : 5.0), rry = CGFloat(r.count > 3 ? r[3] : 6.5)
-        let eyes: [(nx: CGFloat, ny: CGFloat, maxRX: CGFloat, maxRY: CGFloat)] = [
-            (lcx / 256.0, 1.0 - lcy / 256.0, lrx / 256.0, lry / 256.0),
-            (rcx / 256.0, 1.0 - rcy / 256.0, rrx / 256.0, rry / 256.0)
+        let eyes: [(nx: CGFloat, ny: CGFloat, maxRX: CGFloat, maxRY: CGFloat, clip: [Double]?)] = [
+            (lcx / 256.0, 1.0 - lcy / 256.0, lrx / 256.0, lry / 256.0, eyeConfig?.leftClip),
+            (rcx / 256.0, 1.0 - rcy / 256.0, rrx / 256.0, rry / 256.0, eyeConfig?.rightClip)
         ]
-        let pupilW = imgRect.width * (CGFloat(ps.count > 0 ? ps[0] : 12.0) / 256.0)
-        let pupilH = imgRect.height * (CGFloat(ps.count > 1 ? ps[1] : 12.5) / 256.0)
+        let pupilW = max(2.4, imgRect.width * (CGFloat(ps.count > 0 ? ps[0] : 12.0) / 256.0))
+        let pupilH = max(2.4, imgRect.height * (CGFloat(ps.count > 1 ? ps[1] : 12.5) / 256.0))
 
         NSColor(calibratedRed: 0.10, green: 0.09, blue: 0.09, alpha: 1.0).setFill()
 
@@ -127,7 +167,27 @@ class PetView: NSView {
             let py = ey + sin(angle) * (eye.maxRY * imgRect.height) * factor
 
             let pRect = NSRect(x: px - pupilW / 2, y: py - pupilH / 2, width: pupilW, height: pupilH)
-            NSBezierPath(ovalIn: pRect).fill()
+            if let clip = eye.clip, clip.count == 4 {
+                let cx = CGFloat(clip[0]) / 256.0
+                let cyTop = CGFloat(clip[1]) / 256.0
+                let cw = CGFloat(clip[2]) / 256.0
+                let ch = CGFloat(clip[3]) / 256.0
+                let clipMinX = faceLeft
+                    ? (imgRect.minX + (1.0 - cx - cw) * imgRect.width)
+                    : (imgRect.minX + cx * imgRect.width)
+                let clipRect = NSRect(
+                    x: clipMinX,
+                    y: imgRect.minY + (1.0 - cyTop - ch) * imgRect.height,
+                    width: cw * imgRect.width,
+                    height: ch * imgRect.height
+                )
+                NSGraphicsContext.saveGraphicsState()
+                NSBezierPath(roundedRect: clipRect, xRadius: clipRect.height * 0.45, yRadius: clipRect.height * 0.45).addClip()
+                NSBezierPath(ovalIn: pRect).fill()
+                NSGraphicsContext.restoreGraphicsState()
+            } else {
+                NSBezierPath(ovalIn: pRect).fill()
+            }
         }
     }
 
@@ -241,8 +301,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var moveDownFrames: [NSImage] = []
     var basketballFrames: [NSImage] = []
     var danceFrames: [NSImage] = []
+    var extraActions: [LoadedExtraAction] = []
+    var dragFrames: [NSImage] = []
+    var sleepFrames: [NSImage] = []
 
     var state: PetState = .idle
+    var stateStartTick: Double = 0
     var autoWalk: Bool = true
     var avoidText: Bool = true
     var screenCaptureFailed: Bool = false
@@ -262,11 +326,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var eventTap: CFMachPort?
     var nextIdleWalkSwitch: Date = Date().addingTimeInterval(Double.random(in: 12...20))
     var bubbleEndTime: Date?
+    var lastActivityTime: Date = Date()
+    var recentClickTimes: [Date] = []
 
     var isDragging: Bool = false
     var dragStartMouse: NSPoint = .zero
     var dragStartOrigin: NSPoint = .zero
     var movedDuringDrag: Bool = false
+    var dragQuoteShown: Bool = false
 
     var petSize: CGFloat = 116
 
@@ -277,8 +344,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var activeGreeting: String = ""
     var activeAction1Title: String = ""
     var activeAction1Quote: String = ""
+    var activeAction1Style: String = "normal"
     var activeAction2Title: String = ""
     var activeAction2Quote: String = ""
+    var activeAction2Style: String = "normal"
+    var activeDragQuotes: [String] = []
+    var activeSleepQuote: String = ""
+    var activeWakeQuote: String = ""
+    var activeAutoSleepSeconds: TimeInterval? = nil
+    var activeRapidClickActionId: String? = nil
+    var activeFloatIdle: Bool = false
 
     var quotes: [String] = []
     var escapeQuotes: [String] = []
@@ -377,11 +452,23 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func setState(_ newState: PetState) {
+        if state != newState {
+            state = newState
+            stateStartTick = tick
+        }
+    }
+
     private func onUserKeyPress() {
+        let wasSleeping = (state == .sleep)
+        lastActivityTime = Date()
         typingHand = 1 - typingHand
-        state = .typing
+        setState(.typing)
         typingEndTime = Date().addingTimeInterval(0.7)
         actionEndTime = nil
+        if wasSleeping && !activeWakeQuote.isEmpty {
+            showBubble(activeWakeQuote, duration: 1.8)
+        }
     }
 
     private var userSkinsDirectory: String {
@@ -487,27 +574,67 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         basketballFrames = a1
         danceFrames = a2
 
+        // Load optional extended skin capabilities (extraActions, drag, sleep, floating idle)
+        extraActions = []
+        if let extras = cfg?.extraActions {
+            for ext in extras {
+                let count = max(1, ext.frameCount ?? 4)
+                let frames = loadSeq(ext.prefix, count: count)
+                if !frames.isEmpty {
+                    extraActions.append(LoadedExtraAction(
+                        id: ext.id ?? ext.prefix,
+                        title: ext.title,
+                        frames: frames,
+                        fps: ext.fps ?? 4.8,
+                        duration: ext.duration ?? 4.0,
+                        quotes: ext.quotes ?? [],
+                        style: ext.style ?? "normal",
+                        randomWeight: max(0, ext.randomWeight ?? 1)
+                    ))
+                }
+            }
+        }
+        dragFrames = (cfg?.dragPrefix).map { loadSeq($0, count: 4) } ?? []
+        sleepFrames = (cfg?.sleepPrefix).map { loadSeq($0, count: 4) } ?? []
+
         // Reset all skin-specific strings & status icon cleanly before applying this skin's config
         activeMenuBarIcon = cfg?.menuBarIcon ?? "🐾"
         activeMenuBarIconImage = nil
         if let iconFile = cfg?.menuBarIconImage,
            let iconImg = NSImage(contentsOfFile: "\(assetsDir)/\(iconFile)") {
             iconImg.size = NSSize(width: 18, height: 18)
+            iconImg.isTemplate = false
             activeMenuBarIconImage = iconImg
         }
         activeGreeting = cfg?.greeting ?? ""
         activeAction1Title = cfg?.action1Title ?? (basketballFrames.isEmpty ? "" : "✨ 专属动作 1")
         activeAction1Quote = cfg?.action1Quote ?? ""
+        activeAction1Style = cfg?.action1Style ?? "normal"
         activeAction2Title = cfg?.action2Title ?? (danceFrames.isEmpty ? "" : "✨ 专属动作 2")
         activeAction2Quote = cfg?.action2Quote ?? ""
+        activeAction2Style = cfg?.action2Style ?? "normal"
+        activeDragQuotes = cfg?.dragQuotes ?? []
+        activeSleepQuote = cfg?.sleepQuote ?? ""
+        activeWakeQuote = cfg?.wakeQuote ?? ""
+        activeAutoSleepSeconds = cfg?.autoSleepSeconds
+        activeRapidClickActionId = cfg?.rapidClickActionId
+        activeFloatIdle = cfg?.floatIdle ?? false
         quotes = cfg?.quotes ?? []
         escapeQuotes = cfg?.escapeQuotes ?? []
         crossScreenQuotes = cfg?.crossScreenQuotes ?? []
+        lastActivityTime = Date()
+        recentClickTimes.removeAll()
 
         // If currently playing a special action that the new skin doesn't have, reset to idle
-        if (state == .basketball && basketballFrames.isEmpty) || (state == .dance && danceFrames.isEmpty) {
-            state = .idle
+        switch state {
+        case .basketball where basketballFrames.isEmpty,
+             .dance where danceFrames.isEmpty,
+             .sleep where sleepFrames.isEmpty,
+             .extraAction:
+            setState(.idle)
             actionEndTime = nil
+        default:
+            break
         }
 
         updateStatusBarIcon()
@@ -531,7 +658,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setupWindow() {
         let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
-        let winW = max(petSize, 180)
+        let winW = max(petSize, 204)
         let winRect = NSRect(
             x: screenFrame.midX - winW / 2,
             y: screenFrame.minY + 10,
@@ -560,8 +687,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self = self, event.window == self.window else { return event }
             switch event.type {
             case .leftMouseDown:
+                self.lastActivityTime = Date()
                 self.isDragging = true
                 self.movedDuringDrag = false
+                self.dragQuoteShown = false
                 self.dragStartMouse = NSEvent.mouseLocation
                 self.dragStartOrigin = self.window.frame.origin
             case .leftMouseDragged:
@@ -569,19 +698,27 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     let cur = NSEvent.mouseLocation
                     let dx = cur.x - self.dragStartMouse.x
                     let dy = cur.y - self.dragStartMouse.y
-                    if hypot(dx, dy) > 4 { self.movedDuringDrag = true }
+                    if hypot(dx, dy) > 4 {
+                        self.movedDuringDrag = true
+                        if !self.dragQuoteShown, let dq = self.activeDragQuotes.randomElement(), !dq.isEmpty {
+                            self.dragQuoteShown = true
+                            self.showBubble(dq, duration: 2.2)
+                        }
+                    }
                     self.window.setFrameOrigin(NSPoint(x: self.dragStartOrigin.x + dx, y: self.dragStartOrigin.y + dy))
                 }
             case .leftMouseUp:
                 if self.isDragging {
                     self.isDragging = false
+                    self.lastActivityTime = Date()
                     if !self.movedDuringDrag {
-                        self.triggerRandomAction()
+                        self.handleLeftClick()
                     } else if self.avoidText {
                         self.checkUnderSelfAndEscapeAsync()
                     }
                 }
             case .rightMouseDown:
+                self.lastActivityTime = Date()
                 self.showContextMenu(with: event)
             default:
                 break
@@ -599,13 +736,26 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private func buildMenu() -> NSMenu {
         let menu = NSMenu()
         // Skin-specific special actions: ONLY shown if this skin provides those frames
+        var hasSpecialItems = false
         if !basketballFrames.isEmpty && !activeAction1Title.isEmpty {
             menu.addItem(withTitle: activeAction1Title, action: #selector(doBasketball), keyEquivalent: "")
+            hasSpecialItems = true
         }
         if !danceFrames.isEmpty && !activeAction2Title.isEmpty {
             menu.addItem(withTitle: activeAction2Title, action: #selector(doDance), keyEquivalent: "")
+            hasSpecialItems = true
         }
-        if !basketballFrames.isEmpty || !danceFrames.isEmpty {
+        for (idx, extra) in extraActions.enumerated() {
+            let item = NSMenuItem(title: extra.title, action: #selector(doExtraAction(_:)), keyEquivalent: "")
+            item.tag = idx
+            menu.addItem(item)
+            hasSpecialItems = true
+        }
+        if !sleepFrames.isEmpty {
+            menu.addItem(withTitle: "💤 摸鱼打盹", action: #selector(doSleep), keyEquivalent: "")
+            hasSpecialItems = true
+        }
+        if hasSpecialItems {
             menu.addItem(NSMenuItem.separator())
         }
 
@@ -648,19 +798,54 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showContextMenu(with event: NSEvent) {
+        statusItem.menu = buildMenu()
         NSMenu.popUpContextMenu(buildMenu(), with: event, for: petView)
     }
 
     @objc func doBasketball() {
-        state = .basketball
+        lastActivityTime = Date()
+        setState(.basketball)
         actionEndTime = Date().addingTimeInterval(4.0)
-        showBubble(activeAction1Quote, duration: 3.0)
+        if !activeAction1Quote.isEmpty {
+            showBubble(activeAction1Quote, duration: 3.0)
+        }
     }
 
     @objc func doDance() {
-        state = .dance
+        lastActivityTime = Date()
+        setState(.dance)
         actionEndTime = Date().addingTimeInterval(4.0)
-        showBubble(activeAction2Quote, duration: 3.0)
+        if !activeAction2Quote.isEmpty {
+            showBubble(activeAction2Quote, duration: 3.0)
+        }
+    }
+
+    @objc func doExtraAction(_ sender: NSMenuItem) {
+        triggerExtraAction(at: sender.tag)
+    }
+
+    private func triggerExtraAction(at index: Int, showActionQuote: Bool = true) {
+        guard index >= 0 && index < extraActions.count else { return }
+        let extra = extraActions[index]
+        lastActivityTime = Date()
+        setState(.extraAction(index))
+        actionEndTime = Date().addingTimeInterval(extra.duration)
+        if showActionQuote {
+            if let q = extra.quotes.randomElement(), !q.isEmpty {
+                showBubble(q, duration: min(3.2, extra.duration))
+            } else if let q = quotes.randomElement(), !q.isEmpty {
+                showBubble(q, duration: 2.8)
+            }
+        }
+    }
+
+    @objc func doSleep() {
+        guard !sleepFrames.isEmpty else { return }
+        setState(.sleep)
+        actionEndTime = nil
+        if !activeSleepQuote.isEmpty {
+            showBubble(activeSleepQuote, duration: 2.2)
+        }
     }
 
     @objc func selectSkin(_ sender: NSMenuItem) {
@@ -788,7 +973,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private func resizePet(to newSize: CGFloat) {
         petSize = newSize
         var frame = window.frame
-        frame.size = NSSize(width: max(petSize, 180), height: petSize + 44)
+        frame.size = NSSize(width: max(petSize, 204), height: petSize + 44)
         window.setFrame(frame, display: true)
         petView.frame = NSRect(origin: .zero, size: frame.size)
     }
@@ -1010,16 +1195,85 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }.resume()
     }
 
+    private func handleLeftClick() {
+        let now = Date()
+        recentClickTimes = recentClickTimes.filter { now.timeIntervalSince($0) < 2.4 }
+        recentClickTimes.append(now)
+
+        if let rapidId = activeRapidClickActionId,
+           recentClickTimes.count >= 4,
+           let idx = extraActions.firstIndex(where: { $0.id == rapidId }) {
+            recentClickTimes.removeAll()
+            triggerExtraAction(at: idx, showActionQuote: true)
+            return
+        }
+
+        triggerRandomAction()
+    }
+
     private func triggerRandomAction() {
         var actions: [PetState] = []
         if !basketballFrames.isEmpty { actions.append(.basketball) }
         if !danceFrames.isEmpty { actions.append(.dance) }
+        for (idx, extra) in extraActions.enumerated() where extra.randomWeight > 0 {
+            for _ in 0..<extra.randomWeight {
+                actions.append(.extraAction(idx))
+            }
+        }
         if let picked = actions.randomElement() {
-            state = picked
-            actionEndTime = Date().addingTimeInterval(3.5)
+            switch picked {
+            case .extraAction(let idx):
+                triggerExtraAction(at: idx, showActionQuote: true)
+                return
+            default:
+                setState(picked)
+                actionEndTime = Date().addingTimeInterval(3.5)
+            }
         }
         if let quote = quotes.randomElement(), !quote.isEmpty {
             showBubble(quote, duration: 2.8)
+        }
+    }
+
+    private func renderStyledAction(frames: [NSImage], fps: Double, style: String, defaultTilt: Bool) {
+        guard !frames.isEmpty else {
+            petView.currentImage = idleFrames.first
+            return
+        }
+        petView.faceLeft = false
+        switch style {
+        case "evil":
+            let elapsed = tick - stateStartTick
+            let idx: Int
+            if elapsed < 0.35 || frames.count <= 1 {
+                idx = 0
+            } else {
+                idx = 1 + (Int((elapsed - 0.35) * max(fps, 5.2)) % max(1, frames.count - 1))
+            }
+            petView.currentImage = frames[idx]
+            petView.bobOffset = CGFloat(sin(tick * 6.0) * 2.2)
+            petView.tiltAngle = CGFloat(sin(tick * 18.0) * 1.6)
+        case "float":
+            let idx = Int(tick * fps) % frames.count
+            petView.currentImage = frames[idx]
+            petView.bobOffset = CGFloat(4.0 + sin(tick * 3.2) * 3.8)
+            petView.tiltAngle = CGFloat(sin(tick * 2.2) * 1.5)
+        case "shock":
+            let idx = Int(tick * fps) % frames.count
+            petView.currentImage = frames[idx]
+            petView.bobOffset = CGFloat(sin(tick * 28.0) * 2.5)
+            petView.shakeOffsetX = CGFloat(sin(tick * 42.0) * 3.2)
+            petView.tiltAngle = CGFloat(sin(tick * 24.0) * 3.5)
+        case "calm":
+            let idx = Int(tick * fps) % frames.count
+            petView.currentImage = frames[idx]
+            petView.bobOffset = activeFloatIdle ? CGFloat(sin(tick * 1.6) * 1.6) : 0
+            petView.tiltAngle = 0
+        default:
+            let idx = Int(tick * fps) % frames.count
+            petView.currentImage = frames[idx]
+            petView.bobOffset = CGFloat(abs(sin(tick * 4.5)) * 2.0)
+            petView.tiltAngle = defaultTilt ? CGFloat(sin(tick * 4.5) * 2.5) : 0
         }
     }
 
@@ -1036,64 +1290,96 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func updateFrame() {
         tick += 1.0 / 30.0
+        let now = Date()
 
-        if let end = bubbleEndTime, Date() > end {
+        if let end = bubbleEndTime, now > end {
             petView.bubbleText = nil
             bubbleEndTime = nil
         }
 
-        if let tEnd = typingEndTime, Date() > tEnd {
+        if let tEnd = typingEndTime, now > tEnd {
             typingEndTime = nil
             if state == .typing {
-                state = .idle
-                nextIdleWalkSwitch = Date().addingTimeInterval(Double.random(in: 15...25))
+                setState(.idle)
+                nextIdleWalkSwitch = now.addingTimeInterval(Double.random(in: 15...25))
             }
         }
 
-        if let end = actionEndTime, Date() > end {
+        if let end = actionEndTime, now > end {
             actionEndTime = nil
-            state = .idle
-            nextIdleWalkSwitch = Date().addingTimeInterval(Double.random(in: 15...25))
+            setState(.idle)
+            nextIdleWalkSwitch = now.addingTimeInterval(Double.random(in: 15...25))
         }
 
-        if actionEndTime == nil && typingEndTime == nil && autoWalk && !isDragging && Date() > nextIdleWalkSwitch {
+        // Optional skin-configured auto-sleep after sustained inactivity
+        if let sleepThreshold = activeAutoSleepSeconds,
+           !sleepFrames.isEmpty,
+           state == .idle,
+           !isDragging,
+           !isEscapingText,
+           now.timeIntervalSince(lastActivityTime) > sleepThreshold {
+            setState(.sleep)
+            if !activeSleepQuote.isEmpty {
+                showBubble(activeSleepQuote, duration: 2.0)
+            }
+        }
+
+        if actionEndTime == nil && typingEndTime == nil && autoWalk && !isDragging && state != .sleep && now > nextIdleWalkSwitch {
             if state == .idle {
                 var choices: [PetState] = []
                 if !walkFrames.isEmpty { choices.append(.walk); choices.append(.walk) }
                 if !basketballFrames.isEmpty { choices.append(.basketball) }
                 if !danceFrames.isEmpty { choices.append(.dance) }
+                for (idx, extra) in extraActions.enumerated() where extra.randomWeight > 0 {
+                    for _ in 0..<extra.randomWeight {
+                        choices.append(.extraAction(idx))
+                    }
+                }
                 if let next = choices.randomElement() {
-                    if next == .walk {
-                        state = .walk
+                    switch next {
+                    case .walk:
+                        setState(.walk)
                         if Bool.random() { direction *= -1 }
-                        nextIdleWalkSwitch = Date().addingTimeInterval(Double.random(in: 3.0...5.0))
-                    } else {
-                        state = next
-                        actionEndTime = Date().addingTimeInterval(Double.random(in: 3.0...4.0))
+                        nextIdleWalkSwitch = now.addingTimeInterval(Double.random(in: 3.0...5.0))
+                    case .extraAction(let idx):
+                        let showQuote = Double.random(in: 0..<1) < 0.55
+                        triggerExtraAction(at: idx, showActionQuote: showQuote)
+                    default:
+                        setState(next)
+                        actionEndTime = now.addingTimeInterval(Double.random(in: 3.0...4.0))
                         if Double.random(in: 0..<1) < 0.5, let q = quotes.randomElement(), !q.isEmpty {
                             showBubble(q, duration: 2.6)
                         }
                     }
                 }
-            } else if state == .walk {
-                state = .idle
-                nextIdleWalkSwitch = Date().addingTimeInterval(Double.random(in: 15.0...25.0))
+            } else if state == .walk && !isEscapingText {
+                setState(.idle)
+                nextIdleWalkSwitch = now.addingTimeInterval(Double.random(in: 15.0...25.0))
             }
         }
 
         petView.mouseScreenPos = NSEvent.mouseLocation
         petView.trackEyes = false
         petView.isTyping = false
+        petView.shakeOffsetX = 0
 
         if isDragging {
-            if !danceFrames.isEmpty {
+            if !dragFrames.isEmpty {
+                let idx = Int(tick * 7.5) % dragFrames.count
+                petView.currentImage = dragFrames[idx]
+                petView.faceLeft = false
+                petView.bobOffset = CGFloat(sin(tick * 14.0) * 1.5)
+                petView.tiltAngle = CGFloat(sin(tick * 10.0) * 6.0)
+            } else if !danceFrames.isEmpty {
                 let idx = Int(tick * 5.0) % danceFrames.count
                 petView.currentImage = danceFrames[idx]
+                petView.bobOffset = 0
+                petView.tiltAngle = CGFloat(sin(tick * 8.0) * 5.0)
             } else {
                 petView.currentImage = idleFrames.first
+                petView.bobOffset = 0
+                petView.tiltAngle = CGFloat(sin(tick * 8.0) * 5.0)
             }
-            petView.bobOffset = 0
-            petView.tiltAngle = CGFloat(sin(tick * 8.0) * 5.0)
             petView.needsDisplay = true
             return
         }
@@ -1110,12 +1396,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 petView.currentImage = idleEyesImg ?? idleFrames.first
                 petView.trackEyes = (idleEyesImg != nil)
             }
-            petView.bobOffset = 0
-            petView.tiltAngle = 0
+            petView.faceLeft = false
+            if activeFloatIdle {
+                petView.bobOffset = CGFloat(sin(tick * 2.4) * 3.0)
+                petView.tiltAngle = CGFloat(sin(tick * 1.5) * 1.2)
+            } else {
+                petView.bobOffset = 0
+                petView.tiltAngle = 0
+            }
 
             // Periodically check if screen content scrolled/changed under the pet
-            if avoidText && !isCheckingText && Date().timeIntervalSince(lastTextCheckTime) > 1.5 {
-                lastTextCheckTime = Date()
+            if avoidText && !isCheckingText && now.timeIntervalSince(lastTextCheckTime) > 1.5 {
+                lastTextCheckTime = now
                 checkUnderSelfAndEscapeAsync()
             }
 
@@ -1126,7 +1418,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                    let petScreen = window.screen,
                    mouseScreen != petScreen {
                     if let since = mouseOtherScreenSince {
-                        if Date().timeIntervalSince(since) > 4.0 {
+                        if now.timeIntervalSince(since) > 4.0 {
                             mouseOtherScreenSince = nil
                             let vFrame = mouseScreen.visibleFrame
                             let targetX = max(vFrame.minX + 10, min(vFrame.maxX - window.frame.width - 10, mouse.x - window.frame.width / 2))
@@ -1137,7 +1429,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                             }
                         }
                     } else {
-                        mouseOtherScreenSince = Date()
+                        mouseOtherScreenSince = now
                     }
                 } else {
                     mouseOtherScreenSince = nil
@@ -1146,7 +1438,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         case .walk:
             let idx = Int(tick * 4.5) % max(1, walkFrames.count)
             petView.currentImage = walkFrames.isEmpty ? nil : walkFrames[idx]
-            petView.bobOffset = CGFloat(abs(sin(tick * 4.5)) * 1.5)
+            petView.bobOffset = activeFloatIdle
+                ? CGFloat(sin(tick * 4.2) * 3.0)
+                : CGFloat(abs(sin(tick * 4.5)) * 1.5)
             petView.tiltAngle = 0
 
             // If escaping text toward a 2D blank target, walk smoothly straight there
@@ -1162,11 +1456,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     } else {
                         isEscapingText = false
                         escapeTarget = nil
-                        state = .idle
+                        setState(.idle)
                         petView.currentImage = idleEyesImg ?? idleFrames.first
                         petView.bobOffset = 0
                         petView.faceLeft = false
-                        nextIdleWalkSwitch = Date().addingTimeInterval(Double.random(in: 15.0...25.0))
+                        nextIdleWalkSwitch = now.addingTimeInterval(Double.random(in: 15.0...25.0))
                     }
                 } else {
                     let speed: CGFloat = 2.6
@@ -1188,8 +1482,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             petView.faceLeft = direction < 0
 
             // Periodically check desktop pixels ahead asynchronously to avoid walking over text
-            if avoidText && !isCheckingText && Date().timeIntervalSince(lastTextCheckTime) > 0.35 {
-                lastTextCheckTime = Date()
+            if avoidText && !isCheckingText && now.timeIntervalSince(lastTextCheckTime) > 0.35 {
+                lastTextCheckTime = now
                 checkTextAheadAsync()
             }
 
@@ -1222,15 +1516,22 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
             window.setFrameOrigin(origin)
         case .basketball:
-            let idx = Int(tick * 4.5) % max(1, basketballFrames.count)
-            petView.currentImage = basketballFrames.isEmpty ? nil : basketballFrames[idx]
-            petView.bobOffset = CGFloat(abs(sin(tick * 4.5)) * 2.0)
-            petView.tiltAngle = 0
+            renderStyledAction(frames: basketballFrames, fps: 4.5, style: activeAction1Style, defaultTilt: false)
         case .dance:
-            let idx = Int(tick * 4.5) % max(1, danceFrames.count)
-            petView.currentImage = danceFrames.isEmpty ? nil : danceFrames[idx]
-            petView.bobOffset = CGFloat(abs(sin(tick * 4.5)) * 2.0)
-            petView.tiltAngle = CGFloat(sin(tick * 4.5) * 2.5)
+            renderStyledAction(frames: danceFrames, fps: 4.5, style: activeAction2Style, defaultTilt: true)
+        case .extraAction(let idx):
+            if idx >= 0 && idx < extraActions.count {
+                let extra = extraActions[idx]
+                renderStyledAction(frames: extra.frames, fps: extra.fps, style: extra.style, defaultTilt: false)
+            } else {
+                setState(.idle)
+            }
+        case .sleep:
+            let idx = Int(tick * 0.9) % max(1, sleepFrames.count)
+            petView.currentImage = sleepFrames.isEmpty ? idleFrames.first : sleepFrames[idx]
+            petView.faceLeft = false
+            petView.bobOffset = CGFloat(sin(tick * 1.4) * 2.4)
+            petView.tiltAngle = CGFloat(sin(tick * 0.9) * 1.8)
         case .typing:
             if !typeFrames.isEmpty {
                 let idx = typingHand % typeFrames.count
