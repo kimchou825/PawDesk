@@ -2,6 +2,36 @@ import Cocoa
 import ApplicationServices
 import ScreenCaptureKit
 
+struct SkinEyeConfig: Codable {
+    var left: [Double]?      // [cx, cy, maxRX, maxRY] on 256x256 canvas
+    var right: [Double]?     // [cx, cy, maxRX, maxRY] on 256x256 canvas
+    var pupilSize: [Double]? // [w, h] on 256x256 canvas
+}
+
+struct SkinConfig: Codable {
+    var name: String?
+    var menuBarIcon: String?      // Emoji or short text for macOS menu bar (e.g. "🏀", default "🐾")
+    var menuBarIconImage: String? // Optional PNG filename in skin dir (e.g. "menubar_icon.png", 36x36)
+    var greeting: String?
+    var action1Title: String?     // Shown in menu ONLY if action1 frames exist
+    var action1Prefix: String?    // Default "bball" (also checks "action1")
+    var action1Quote: String?
+    var action2Title: String?     // Shown in menu ONLY if action2 frames exist
+    var action2Prefix: String?    // Default "dance" (also checks "action2")
+    var action2Quote: String?
+    var quotes: [String]?
+    var escapeQuotes: [String]?
+    var crossScreenQuotes: [String]?
+    var eyes: SkinEyeConfig?
+}
+
+struct SkinEntry {
+    let id: String
+    let name: String
+    let path: String
+    let config: SkinConfig?
+}
+
 enum PetState {
     case idle
     case walk
@@ -18,6 +48,7 @@ class PetView: NSView {
     var bubbleText: String?
     var trackEyes: Bool = false
     var mouseScreenPos: NSPoint = .zero
+    var eyeConfig: SkinEyeConfig? = nil
     var isTyping: Bool = false
     var typingHand: Int = 0 // 0 = left paw down, 1 = right paw down
 
@@ -63,13 +94,19 @@ class PetView: NSView {
     }
 
     private func drawTrackedPupils(in imgRect: NSRect, winOrigin: NSPoint) {
-        // Eye centers in the 256x256 overalls idle image, converted to AppKit coordinates.
+        let l = eyeConfig?.left ?? [109.0, 93.0, 5.0, 6.5]
+        let r = eyeConfig?.right ?? [142.0, 93.0, 5.0, 6.5]
+        let ps = eyeConfig?.pupilSize ?? [12.0, 12.5]
+        let lcx = CGFloat(l.count > 0 ? l[0] : 109.0), lcy = CGFloat(l.count > 1 ? l[1] : 93.0)
+        let lrx = CGFloat(l.count > 2 ? l[2] : 5.0), lry = CGFloat(l.count > 3 ? l[3] : 6.5)
+        let rcx = CGFloat(r.count > 0 ? r[0] : 142.0), rcy = CGFloat(r.count > 1 ? r[1] : 93.0)
+        let rrx = CGFloat(r.count > 2 ? r[2] : 5.0), rry = CGFloat(r.count > 3 ? r[3] : 6.5)
         let eyes: [(nx: CGFloat, ny: CGFloat, maxRX: CGFloat, maxRY: CGFloat)] = [
-            (109.0 / 256.0, 1.0 - 93.0 / 256.0, 5.0 / 256.0, 6.5 / 256.0),
-            (142.0 / 256.0, 1.0 - 93.0 / 256.0, 5.0 / 256.0, 6.5 / 256.0)
+            (lcx / 256.0, 1.0 - lcy / 256.0, lrx / 256.0, lry / 256.0),
+            (rcx / 256.0, 1.0 - rcy / 256.0, rrx / 256.0, rry / 256.0)
         ]
-        let pupilW = imgRect.width * (12.0 / 256.0)
-        let pupilH = imgRect.height * (12.5 / 256.0)
+        let pupilW = imgRect.width * (CGFloat(ps.count > 0 ? ps[0] : 12.0) / 256.0)
+        let pupilH = imgRect.height * (CGFloat(ps.count > 1 ? ps[1] : 12.5) / 256.0)
 
         NSColor(calibratedRed: 0.10, green: 0.09, blue: 0.09, alpha: 1.0).setFill()
 
@@ -233,45 +270,19 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     var petSize: CGFloat = 116
 
-    let quotes = [
-        "鸡你太美~",
-        "练习时长两年半",
-        "你干嘛~哎哟",
-        "唱、跳、rap、篮球",
-        "小黑子露出鸡脚了吧",
-        "只因你太美 🏀",
-        "全民制作人们大家好",
-        "你让我拿什么荔枝",
-        "食不食油饼",
-        "香精煎鱼食不食",
-        "再黑发律师函了",
-        "黄昏见证真正的信徒",
-        "黑了整整两坤年",
-        "记得带上你的篮球",
-        "中分头背带裤"
-    ]
+    var availableSkins: [SkinEntry] = []
+    var currentSkinID: String = "kunkun"
+    var activeMenuBarIcon: String = "🐾"
+    var activeMenuBarIconImage: NSImage? = nil
+    var activeGreeting: String = ""
+    var activeAction1Title: String = ""
+    var activeAction1Quote: String = ""
+    var activeAction2Title: String = ""
+    var activeAction2Quote: String = ""
 
-    let escapeQuotes = [
-        "你干嘛~哎哟",
-        "小黑子别推我",
-        "只因你太美 🏀",
-        "练习时长两年半",
-        "食不食油饼",
-        "你让我拿什么荔枝",
-        "爱鲲不惹事 🐥",
-        "律师函警告"
-    ]
-
-    let crossScreenQuotes = [
-        "小黑子别跑 🏀",
-        "你干嘛~哎哟",
-        "哪里有ikun哪里就有我",
-        "跨屏铁山靠 🐥",
-        "两坤年的羁绊",
-        "黄昏见证真正的信徒",
-        "露出鸡脚了吧",
-        "开庭带上你的篮球"
-    ]
+    var quotes: [String] = []
+    var escapeQuotes: [String] = []
+    var crossScreenQuotes: [String] = []
 
     let githubRepo = "kimchou825/kunkun-pet"
     var isCheckingUpdate: Bool = false
@@ -283,12 +294,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        loadAssets()
+        discoverSkins()
+        let savedSkin = UserDefaults.standard.string(forKey: "selectedSkinID") ?? "kunkun"
+        loadAssets(skinID: savedSkin)
         setupWindow()
+        petView.eyeConfig = availableSkins.first(where: { $0.id == currentSkinID })?.config?.eyes
         setupStatusBar()
         setupKeyboardMonitor()
         startLoop()
-        showBubble("全民制作人们大家好 🏀", duration: 3.0)
+        showBubble(activeGreeting, duration: 3.0)
         // Silent background update check 3 seconds after launch
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
             self?.checkForUpdates(manual: false)
@@ -362,21 +376,70 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         actionEndTime = nil
     }
 
-    private func loadAssets() {
+    private var userSkinsDirectory: String {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.path ?? NSHomeDirectory()
+        return appSupport + "/KunKunPet/skins"
+    }
+
+    private func discoverSkins() {
+        let fm = FileManager.default
         let execDir = (Bundle.main.bundlePath as NSString)
         let bundleRes = Bundle.main.resourcePath ?? ""
-        let candidates = [
-            bundleRes + "/assets",
-            (execDir.deletingLastPathComponent) + "/assets",
-            "/Users/bytedance/.gemini/antigravity/scratch/kunkun-pet/assets"
+        let roots = [
+            bundleRes + "/assets/skins",
+            (execDir.deletingLastPathComponent) + "/assets/skins",
+            "/Users/bytedance/.gemini/antigravity/scratch/kunkun-pet/assets/skins",
+            userSkinsDirectory
         ]
-        var assetsDir = candidates.last!
-        for c in candidates {
-            if FileManager.default.fileExists(atPath: c + "/idle_0.png") {
-                assetsDir = c
-                break
+        var found: [String: SkinEntry] = [:]
+        for root in roots {
+            guard let items = try? fm.contentsOfDirectory(atPath: root) else { continue }
+            for item in items.sorted() {
+                let skinPath = root + "/" + item
+                if fm.fileExists(atPath: skinPath + "/idle_0.png") {
+                    var cfg: SkinConfig? = nil
+                    if let data = fm.contents(atPath: skinPath + "/skin.json") {
+                        cfg = try? JSONDecoder().decode(SkinConfig.self, from: data)
+                    }
+                    let displayName = cfg?.name ?? item
+                    found[item] = SkinEntry(id: item, name: displayName, path: skinPath, config: cfg)
+                }
             }
         }
+        availableSkins = found.values.sorted {
+            if $0.id == "kunkun" { return true }
+            if $1.id == "kunkun" { return false }
+            return $0.name < $1.name
+        }
+    }
+
+    private func loadAssets(skinID: String? = nil) {
+        let fm = FileManager.default
+        var selectedDir: String? = nil
+        var activeSkin: SkinEntry? = nil
+
+        if let sid = skinID, let entry = availableSkins.first(where: { $0.id == sid }) {
+            selectedDir = entry.path
+            activeSkin = entry
+            currentSkinID = entry.id
+        } else if let first = availableSkins.first {
+            selectedDir = first.path
+            activeSkin = first
+            currentSkinID = first.id
+        }
+
+        if selectedDir == nil {
+            let execDir = (Bundle.main.bundlePath as NSString)
+            let bundleRes = Bundle.main.resourcePath ?? ""
+            let candidates = [
+                bundleRes + "/assets",
+                (execDir.deletingLastPathComponent) + "/assets",
+                "/Users/bytedance/.gemini/antigravity/scratch/kunkun-pet/assets"
+            ]
+            selectedDir = candidates.first(where: { fm.fileExists(atPath: $0 + "/idle_0.png") }) ?? candidates.last!
+        }
+
+        let assetsDir = selectedDir!
         func loadSeq(_ prefix: String, count: Int) -> [NSImage] {
             var arr: [NSImage] = []
             for i in 0..<count {
@@ -404,8 +467,58 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
         moveUpFrames = loadSeq("move_up", count: 4)
         moveDownFrames = loadSeq("move_down", count: 4)
-        basketballFrames = loadSeq("bball", count: 4)
-        danceFrames = loadSeq("dance", count: 4)
+
+        // Strictly load skin-specific special actions only from this skin's folder (never leak from another skin)
+        let cfg = activeSkin?.config
+        let a1Prefix = cfg?.action1Prefix ?? "bball"
+        let a2Prefix = cfg?.action2Prefix ?? "dance"
+        var a1 = loadSeq(a1Prefix, count: 4)
+        if a1.isEmpty && a1Prefix != "action1" { a1 = loadSeq("action1", count: 4) }
+        var a2 = loadSeq(a2Prefix, count: 4)
+        if a2.isEmpty && a2Prefix != "action2" { a2 = loadSeq("action2", count: 4) }
+        basketballFrames = a1
+        danceFrames = a2
+
+        // Reset all skin-specific strings & status icon cleanly before applying this skin's config
+        activeMenuBarIcon = cfg?.menuBarIcon ?? "🐾"
+        activeMenuBarIconImage = nil
+        if let iconFile = cfg?.menuBarIconImage,
+           let iconImg = NSImage(contentsOfFile: "\(assetsDir)/\(iconFile)") {
+            iconImg.size = NSSize(width: 18, height: 18)
+            activeMenuBarIconImage = iconImg
+        }
+        activeGreeting = cfg?.greeting ?? ""
+        activeAction1Title = cfg?.action1Title ?? (basketballFrames.isEmpty ? "" : "✨ 专属动作 1")
+        activeAction1Quote = cfg?.action1Quote ?? ""
+        activeAction2Title = cfg?.action2Title ?? (danceFrames.isEmpty ? "" : "✨ 专属动作 2")
+        activeAction2Quote = cfg?.action2Quote ?? ""
+        quotes = cfg?.quotes ?? []
+        escapeQuotes = cfg?.escapeQuotes ?? []
+        crossScreenQuotes = cfg?.crossScreenQuotes ?? []
+
+        // If currently playing a special action that the new skin doesn't have, reset to idle
+        if (state == .basketball && basketballFrames.isEmpty) || (state == .dance && danceFrames.isEmpty) {
+            state = .idle
+            actionEndTime = nil
+        }
+
+        updateStatusBarIcon()
+        if petView != nil {
+            petView.eyeConfig = cfg?.eyes
+            petView.currentImage = idleEyesImg ?? idleFrames.first
+            petView.needsDisplay = true
+        }
+    }
+
+    private func updateStatusBarIcon() {
+        guard statusItem != nil else { return }
+        if let img = activeMenuBarIconImage {
+            statusItem.button?.image = img
+            statusItem.button?.title = ""
+        } else {
+            statusItem.button?.image = nil
+            statusItem.button?.title = activeMenuBarIcon
+        }
     }
 
     private func setupWindow() {
@@ -471,24 +584,47 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setupStatusBar() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.button?.title = "🏀"
+        updateStatusBarIcon()
         statusItem.menu = buildMenu()
     }
 
     private func buildMenu() -> NSMenu {
         let menu = NSMenu()
-        menu.addItem(withTitle: "🏀 打篮球", action: #selector(doBasketball), keyEquivalent: "")
-        menu.addItem(withTitle: "🕺 铁山靠 / 唱跳", action: #selector(doDance), keyEquivalent: "")
-        let hasPerm = (eventTap != nil)
-        let permTitle = hasPerm ? "✅ 全局打字监听运行中" : "⚠️ 未获键盘权限（点此去「输入监控」重新勾选）"
-        menu.addItem(withTitle: permTitle, action: #selector(openInputMonitoringSettings), keyEquivalent: "")
+        // Skin-specific special actions: ONLY shown if this skin provides those frames
+        if !basketballFrames.isEmpty && !activeAction1Title.isEmpty {
+            menu.addItem(withTitle: activeAction1Title, action: #selector(doBasketball), keyEquivalent: "")
+        }
+        if !danceFrames.isEmpty && !activeAction2Title.isEmpty {
+            menu.addItem(withTitle: activeAction2Title, action: #selector(doDance), keyEquivalent: "")
+        }
+        if !basketballFrames.isEmpty || !danceFrames.isEmpty {
+            menu.addItem(NSMenuItem.separator())
+        }
+
+        let walkTitle = autoWalk ? "🚶 自动溜达：开" : "🧍 自动溜达：关（原地待机）"
+        menu.addItem(withTitle: walkTitle, action: #selector(toggleAutoWalk), keyEquivalent: "")
         let avoidTitle = avoidText ? "👀 智能避让文字：开" : "👀 智能避让文字：关"
         menu.addItem(withTitle: avoidTitle, action: #selector(toggleAvoidText), keyEquivalent: "")
         let followTitle = followMouseScreen ? "🖥️ 自动跨屏跟随：开" : "🖥️ 自动跨屏跟随：关"
         menu.addItem(withTitle: followTitle, action: #selector(toggleFollowMouseScreen), keyEquivalent: "")
-        menu.addItem(withTitle: "🚶 桌面溜达", action: #selector(doWalk), keyEquivalent: "")
-        menu.addItem(withTitle: "🧍 原地待机", action: #selector(doIdle), keyEquivalent: "")
+        if eventTap == nil {
+            menu.addItem(withTitle: "⚠️ 未获键盘权限（点此去「输入监控」授权）", action: #selector(openInputMonitoringSettings), keyEquivalent: "")
+        }
         menu.addItem(NSMenuItem.separator())
+
+        let skinMenu = NSMenu()
+        for skin in availableSkins {
+            let item = NSMenuItem(title: skin.name, action: #selector(selectSkin(_:)), keyEquivalent: "")
+            item.representedObject = skin.id
+            item.state = (skin.id == currentSkinID) ? .on : .off
+            skinMenu.addItem(item)
+        }
+        skinMenu.addItem(NSMenuItem.separator())
+        skinMenu.addItem(withTitle: "📂 打开自定义皮肤目录", action: #selector(openUserSkinsFolder), keyEquivalent: "")
+        skinMenu.addItem(withTitle: "🔄 重新扫描皮肤", action: #selector(rescanSkins), keyEquivalent: "")
+        let skinItem = NSMenuItem(title: "🎨 切换皮肤", action: nil, keyEquivalent: "")
+        skinItem.submenu = skinMenu
+        menu.addItem(skinItem)
 
         let sizeMenu = NSMenu()
         sizeMenu.addItem(withTitle: "小号 (92px)", action: #selector(setSizeSmall), keyEquivalent: "")
@@ -498,11 +634,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         sizeItem.submenu = sizeMenu
         menu.addItem(sizeItem)
 
-        menu.addItem(withTitle: "📍 召唤到当前鼠标屏幕", action: #selector(summonToMouseScreen), keyEquivalent: "")
-        menu.addItem(withTitle: "📍 回到屏幕底部中央", action: #selector(resetPosition), keyEquivalent: "")
         menu.addItem(withTitle: "🔄 检查更新 (当前 v\(currentVersion))", action: #selector(checkUpdatesManual), keyEquivalent: "")
         menu.addItem(NSMenuItem.separator())
-        menu.addItem(withTitle: "❌ 退出坤坤桌宠", action: #selector(quitApp), keyEquivalent: "q")
+        menu.addItem(withTitle: "❌ 退出桌宠", action: #selector(quitApp), keyEquivalent: "q")
         return menu
     }
 
@@ -513,13 +647,32 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func doBasketball() {
         state = .basketball
         actionEndTime = Date().addingTimeInterval(4.0)
-        showBubble("唱、跳、rap、篮球 🏀", duration: 3.0)
+        showBubble(activeAction1Quote, duration: 3.0)
     }
 
     @objc func doDance() {
         state = .dance
         actionEndTime = Date().addingTimeInterval(4.0)
-        showBubble("鸡你太美~ 🐥", duration: 3.0)
+        showBubble(activeAction2Quote, duration: 3.0)
+    }
+
+    @objc func selectSkin(_ sender: NSMenuItem) {
+        guard let sid = sender.representedObject as? String else { return }
+        loadAssets(skinID: sid)
+        UserDefaults.standard.set(sid, forKey: "selectedSkinID")
+        statusItem.menu = buildMenu()
+        showBubble(activeGreeting, duration: 2.5)
+    }
+
+    @objc func openUserSkinsFolder() {
+        try? FileManager.default.createDirectory(atPath: userSkinsDirectory, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(URL(fileURLWithPath: userSkinsDirectory))
+    }
+
+    @objc func rescanSkins() {
+        discoverSkins()
+        statusItem.menu = buildMenu()
+        showBubble("已扫描到 \(availableSkins.count) 套皮肤 🎨", duration: 2.2)
     }
 
     @objc func toggleAvoidText() {
@@ -596,8 +749,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         guard let vFrame = targetScreen?.visibleFrame else { return }
         let target = NSPoint(x: vFrame.midX - window.frame.width / 2, y: vFrame.minY + 12)
         startWalking(to: target, on: targetScreen)
-        if Double.random(in: 0..<1) < 0.5 {
-            showBubble(crossScreenQuotes.randomElement() ?? "小黑子别跑 🏀", duration: 2.0)
+        if Double.random(in: 0..<1) < 0.5, let q = crossScreenQuotes.randomElement(), !q.isEmpty {
+            showBubble(q, duration: 2.0)
         }
     }
 
@@ -608,16 +761,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc func doWalk() {
-        autoWalk = true
-        state = .walk
+    @objc func toggleAutoWalk() {
+        autoWalk.toggle()
         actionEndTime = nil
-    }
-
-    @objc func doIdle() {
-        autoWalk = false
-        state = .idle
-        actionEndTime = nil
+        isEscapingText = false
+        escapeTarget = nil
+        walkWaypoints = []
+        state = autoWalk ? .walk : .idle
+        if autoWalk {
+            nextIdleWalkSwitch = Date().addingTimeInterval(Double.random(in: 3.0...5.0))
+        }
+        statusItem.menu = buildMenu()
     }
 
     @objc func setSizeSmall() { resizePet(to: 92) }
@@ -837,14 +991,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func triggerRandomAction() {
-        if Bool.random() {
-            state = .basketball
-        } else {
-            state = .dance
+        var actions: [PetState] = []
+        if !basketballFrames.isEmpty { actions.append(.basketball) }
+        if !danceFrames.isEmpty { actions.append(.dance) }
+        if let picked = actions.randomElement() {
+            state = picked
+            actionEndTime = Date().addingTimeInterval(3.5)
         }
-        actionEndTime = Date().addingTimeInterval(3.5)
-        let quote = quotes.randomElement() ?? "你干嘛~哎哟"
-        showBubble(quote, duration: 2.8)
+        if let quote = quotes.randomElement(), !quote.isEmpty {
+            showBubble(quote, duration: 2.8)
+        }
     }
 
     private func showBubble(_ text: String, duration: TimeInterval) {
@@ -882,22 +1038,21 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         if actionEndTime == nil && typingEndTime == nil && autoWalk && !isDragging && Date() > nextIdleWalkSwitch {
             if state == .idle {
-                let roll = Double.random(in: 0..<1)
-                if roll < 0.45 {
-                    state = .walk
-                    if Bool.random() { direction *= -1 }
-                    nextIdleWalkSwitch = Date().addingTimeInterval(Double.random(in: 3.0...5.0))
-                } else if roll < 0.75 {
-                    state = .basketball
-                    actionEndTime = Date().addingTimeInterval(Double.random(in: 3.0...4.0))
-                    if Double.random(in: 0..<1) < 0.5 {
-                        showBubble(quotes.randomElement() ?? "唱、跳、rap、篮球", duration: 2.6)
-                    }
-                } else {
-                    state = .dance
-                    actionEndTime = Date().addingTimeInterval(Double.random(in: 3.0...4.0))
-                    if Double.random(in: 0..<1) < 0.5 {
-                        showBubble(quotes.randomElement() ?? "鸡你太美~", duration: 2.6)
+                var choices: [PetState] = []
+                if !walkFrames.isEmpty { choices.append(.walk); choices.append(.walk) }
+                if !basketballFrames.isEmpty { choices.append(.basketball) }
+                if !danceFrames.isEmpty { choices.append(.dance) }
+                if let next = choices.randomElement() {
+                    if next == .walk {
+                        state = .walk
+                        if Bool.random() { direction *= -1 }
+                        nextIdleWalkSwitch = Date().addingTimeInterval(Double.random(in: 3.0...5.0))
+                    } else {
+                        state = next
+                        actionEndTime = Date().addingTimeInterval(Double.random(in: 3.0...4.0))
+                        if Double.random(in: 0..<1) < 0.5, let q = quotes.randomElement(), !q.isEmpty {
+                            showBubble(q, duration: 2.6)
+                        }
                     }
                 }
             } else if state == .walk {
@@ -911,8 +1066,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         petView.isTyping = false
 
         if isDragging {
-            let idx = Int(tick * 5.0) % max(1, danceFrames.count)
-            petView.currentImage = danceFrames.isEmpty ? nil : danceFrames[idx]
+            if !danceFrames.isEmpty {
+                let idx = Int(tick * 5.0) % danceFrames.count
+                petView.currentImage = danceFrames[idx]
+            } else {
+                petView.currentImage = idleFrames.first
+            }
             petView.bobOffset = 0
             petView.tiltAngle = CGFloat(sin(tick * 8.0) * 5.0)
             petView.needsDisplay = true
@@ -953,8 +1112,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                             let targetX = max(vFrame.minX + 10, min(vFrame.maxX - window.frame.width - 10, mouse.x - window.frame.width / 2))
                             let targetY = vFrame.minY + 14
                             startWalking(to: NSPoint(x: targetX, y: targetY), on: mouseScreen)
-                            if Double.random(in: 0..<1) < 0.35 {
-                                showBubble(crossScreenQuotes.randomElement() ?? "小黑子别跑 🏀", duration: 2.0)
+                            if Double.random(in: 0..<1) < 0.35, let q = crossScreenQuotes.randomElement(), !q.isEmpty {
+                                showBubble(q, duration: 2.0)
                             }
                         }
                     } else {
@@ -1190,8 +1349,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     self.state = .walk
                     self.actionEndTime = nil
                     self.nextIdleWalkSwitch = Date().addingTimeInterval(15.0)
-                    if Double.random(in: 0..<1) < 0.35 {
-                        self.showBubble(self.escapeQuotes.randomElement() ?? "你干嘛~哎哟", duration: 2.0)
+                    if Double.random(in: 0..<1) < 0.35, let q = self.escapeQuotes.randomElement(), !q.isEmpty {
+                        self.showBubble(q, duration: 2.0)
                     }
                 }
             }
