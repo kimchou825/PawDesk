@@ -239,7 +239,37 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         "唱、跳、rap、篮球",
         "小黑子露出鸡脚了吧",
         "只因你太美 🏀",
-        "全民制作人们大家好"
+        "全民制作人们大家好",
+        "你让我拿什么荔枝",
+        "食不食油饼",
+        "香精煎鱼食不食",
+        "再黑发律师函了",
+        "黄昏见证真正的信徒",
+        "黑了整整两坤年",
+        "记得带上你的篮球",
+        "中分头背带裤"
+    ]
+
+    let escapeQuotes = [
+        "你干嘛~哎哟",
+        "小黑子别推我",
+        "只因你太美 🏀",
+        "练习时长两年半",
+        "食不食油饼",
+        "你让我拿什么荔枝",
+        "爱鲲不惹事 🐥",
+        "律师函警告"
+    ]
+
+    let crossScreenQuotes = [
+        "小黑子别跑 🏀",
+        "你干嘛~哎哟",
+        "哪里有ikun哪里就有我",
+        "跨屏铁山靠 🐥",
+        "两坤年的羁绊",
+        "黄昏见证真正的信徒",
+        "露出鸡脚了吧",
+        "开庭带上你的篮球"
     ]
 
     let githubRepo = "kimchou825/kunkun-pet"
@@ -562,7 +592,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         guard let vFrame = targetScreen?.visibleFrame else { return }
         let target = NSPoint(x: vFrame.midX - window.frame.width / 2, y: vFrame.minY + 12)
         startWalking(to: target, on: targetScreen)
-        showBubble("我来这块屏陪你啦 🏀", duration: 2.0)
+        if Double.random(in: 0..<1) < 0.5 {
+            showBubble(crossScreenQuotes.randomElement() ?? "小黑子别跑 🏀", duration: 2.0)
+        }
     }
 
     @objc func openInputMonitoringSettings() {
@@ -917,7 +949,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                             let targetX = max(vFrame.minX + 10, min(vFrame.maxX - window.frame.width - 10, mouse.x - window.frame.width / 2))
                             let targetY = vFrame.minY + 14
                             startWalking(to: NSPoint(x: targetX, y: targetY), on: mouseScreen)
-                            showBubble("我也来这块屏啦 🖥️", duration: 2.0)
+                            if Double.random(in: 0..<1) < 0.35 {
+                                showBubble(crossScreenQuotes.randomElement() ?? "小黑子别跑 🏀", duration: 2.0)
+                            }
                         }
                     } else {
                         mouseOtherScreenSince = Date()
@@ -1146,8 +1180,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     self.actionEndTime = nil
                     self.nextIdleWalkSwitch = Date().addingTimeInterval(15.0)
                     if Double.random(in: 0..<1) < 0.35 {
-                        let escapeQuotes = ["你干嘛~哎哟", "小黑子别推我", "只因你太美 🏀", "练习时长两年半", "鸡你太美~"]
-                        self.showBubble(escapeQuotes.randomElement() ?? "你干嘛~哎哟", duration: 2.0)
+                        self.showBubble(self.escapeQuotes.randomElement() ?? "你干嘛~哎哟", duration: 2.0)
                     }
                 }
             }
