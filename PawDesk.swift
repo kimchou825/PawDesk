@@ -933,10 +933,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         URLSession.shared.downloadTask(with: req) { [weak self] tempURL, _, error in
             let fm = FileManager.default
-            let workDir = fm.temporaryDirectory.appendingPathComponent("KunKunPet-update-\(UUID().uuidString)")
+            let workDir = fm.temporaryDirectory.appendingPathComponent("PawDesk-update-\(UUID().uuidString)")
             let zip = workDir.appendingPathComponent("update.zip")
             let extracted = workDir.appendingPathComponent("extracted")
-            let newApp = extracted.appendingPathComponent("KunKunPet.app")
+            let newApp = extracted.appendingPathComponent("PawDesk.app")
             do {
                 if let error { throw error }
                 guard let tempURL else { throw CocoaError(.fileReadNoSuchFile) }
@@ -975,7 +975,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                         appropriateFor: currentApp, create: true
                     )
                     defer { try? fm.removeItem(at: replacementDir) }
-                    let stagedApp = replacementDir.appendingPathComponent("KunKunPet.app")
+                    let stagedApp = replacementDir.appendingPathComponent("PawDesk.app")
                     try fm.copyItem(at: newApp, to: stagedApp)
                     _ = try fm.replaceItemAt(currentApp, withItemAt: stagedApp, options: .usingNewMetadataOnly)
                 } catch {
@@ -991,7 +991,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     try reopen.run()
                     NSApp.terminate(nil)
                 } catch {
-                    self.showAlert(title: "更新已安装", message: "请重新打开 KunKunPet。")
+                    self.showAlert(title: "更新已安装", message: "请重新打开 PawDesk。")
                 }
             }
         }.resume()
