@@ -4,6 +4,10 @@
 <dict>
 	<key>files</key>
 	<dict>
+		<key>Resources/AppIcon.icns</key>
+		<data>
+		GnNzb3ZmPLzsmAEwGTuIA7m3R48=
+		</data>
 		<key>Resources/assets/basketball.png</key>
 		<data>
 		vgGmMtZqN6PPFpLORjcXkQjop7w=
@@ -119,6 +123,13 @@
 	</dict>
 	<key>files2</key>
 	<dict>
+		<key>Resources/AppIcon.icns</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			ppmf7/dhG73bY6CCgRebt5M3YH7mA350bKFp0nQ2c70=
+			</data>
+		</dict>
 		<key>Resources/assets/basketball.png</key>
 		<dict>
 			<key>hash2</key>

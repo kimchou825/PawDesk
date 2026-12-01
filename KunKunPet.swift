@@ -208,6 +208,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var state: PetState = .idle
     var autoWalk: Bool = true
     var avoidText: Bool = true
+    var screenCaptureFailed: Bool = false
     var followMouseScreen: Bool = true
     var mouseOtherScreenSince: Date? = nil
     var lastTextCheckTime: Date = .distantPast
@@ -523,6 +524,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func toggleAvoidText() {
         avoidText.toggle()
+        if avoidText {
+            screenCaptureFailed = false
+        }
         if avoidText && !CGPreflightScreenCaptureAccess() {
             CGRequestScreenCaptureAccess()
         }
@@ -1074,7 +1078,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func checkUnderSelfAndEscapeAsync() {
-        guard CGPreflightScreenCaptureAccess(), let screen = (window.screen ?? NSScreen.main), !isCheckingText else { return }
+        guard !screenCaptureFailed, CGPreflightScreenCaptureAccess(), let screen = (window.screen ?? NSScreen.main), !isCheckingText else { return }
         let sFrame = screen.frame
         let vFrame = screen.visibleFrame
         let targetDisplayID = displayID(for: screen)
@@ -1087,8 +1091,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             defer {
                 DispatchQueue.main.async { self.isCheckingText = false }
             }
-            guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
-                  let display = content.displays.first(where: { $0.displayID == targetDisplayID }) ?? content.displays.first else {
+            let content: SCShareableContent
+            do {
+                content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            } catch {
+                DispatchQueue.main.async { self.screenCaptureFailed = true }
+                self.logDebug("SCShareableContent failed, pausing screen capture: \(error.localizedDescription)")
+                return
+            }
+            guard let display = content.displays.first(where: { $0.displayID == targetDisplayID }) ?? content.displays.first else {
                 return
             }
             let excluded = content.windows.filter { $0.windowID == winNum }
@@ -1223,7 +1234,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func checkTextAheadAsync() {
-        guard CGPreflightScreenCaptureAccess(), let screen = (window.screen ?? NSScreen.main) else { return }
+        guard !screenCaptureFailed, CGPreflightScreenCaptureAccess(), let screen = (window.screen ?? NSScreen.main) else { return }
         let sFrame = screen.frame
         let targetDisplayID = displayID(for: screen)
         let winFrame = window.frame
@@ -1236,8 +1247,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             defer {
                 DispatchQueue.main.async { self.isCheckingText = false }
             }
-            guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
-                  let display = content.displays.first(where: { $0.displayID == targetDisplayID }) ?? content.displays.first else {
+            let content: SCShareableContent
+            do {
+                content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            } catch {
+                DispatchQueue.main.async { self.screenCaptureFailed = true }
+                self.logDebug("SCShareableContent failed, pausing screen capture: \(error.localizedDescription)")
+                return
+            }
+            guard let display = content.displays.first(where: { $0.displayID == targetDisplayID }) ?? content.displays.first else {
                 return
             }
             let excluded = content.windows.filter { $0.windowID == winNum }
