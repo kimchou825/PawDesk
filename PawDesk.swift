@@ -284,7 +284,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var escapeQuotes: [String] = []
     var crossScreenQuotes: [String] = []
 
-    let githubRepo = "kimchou825/kunkun-pet"
+    let githubRepo = "kimchou825/PawDesk"
     var isCheckingUpdate: Bool = false
 
     var currentVersion: String {
@@ -378,7 +378,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var userSkinsDirectory: String {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.path ?? NSHomeDirectory()
-        return appSupport + "/KunKunPet/skins"
+        return appSupport + "/PawDesk/skins"
     }
 
     private func discoverSkins() {
@@ -620,7 +620,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             skinMenu.addItem(item)
         }
         skinMenu.addItem(NSMenuItem.separator())
-        skinMenu.addItem(withTitle: "📂 打开自定义皮肤目录", action: #selector(openUserSkinsFolder), keyEquivalent: "")
         skinMenu.addItem(withTitle: "🔄 重新扫描皮肤", action: #selector(rescanSkins), keyEquivalent: "")
         let skinItem = NSMenuItem(title: "🎨 切换皮肤", action: nil, keyEquivalent: "")
         skinItem.submenu = skinMenu
@@ -823,7 +822,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         var req = URLRequest(url: latestURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
-        req.setValue("KunKunPet/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        req.setValue("PawDesk/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
         URLSession.shared.dataTask(with: req) { [weak self] _, response, error in
             guard let self = self else { return }
@@ -868,7 +867,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             var assetReq = URLRequest(url: assetsURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
-            assetReq.setValue("KunKunPet/\(self.currentVersion)", forHTTPHeaderField: "User-Agent")
+            assetReq.setValue("PawDesk/\(self.currentVersion)", forHTTPHeaderField: "User-Agent")
 
             URLSession.shared.dataTask(with: assetReq) { [weak self] data, _, _ in
                 DispatchQueue.main.async {
@@ -887,7 +886,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
                     self.showBubble("发现新版本 \(tagName) 🎉", duration: 4.0)
                     let alert = NSAlert()
-                    alert.messageText = "发现坤坤桌宠新版本 \(tagName)"
+                    alert.messageText = "发现 PawDesk 新版本 \(tagName)"
                     alert.informativeText = "当前版本：v\(self.currentVersion)\n最新版本：\(tagName)\n\n点击下方按钮即可自动下载并重启更新。"
                     alert.alertStyle = .informational
                     if zipURLStr != nil {
@@ -922,7 +921,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private func downloadAndInstallUpdate(from url: URL, versionTag: String) {
         showBubble("正在下载 \(versionTag)...", duration: 15.0)
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 120)
-        req.setValue("KunKunPet/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        req.setValue("PawDesk/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
         URLSession.shared.downloadTask(with: req) { [weak self] tempURL, _, error in
             let fm = FileManager.default

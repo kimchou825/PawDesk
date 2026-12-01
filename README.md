@@ -1,8 +1,8 @@
-# macOS 桌面宠物（Desktop Pet）
+# PawDesk — macOS 桌面宠物
 
-<img src="assets/app_icon_1024.png" width="128" alt="macOS 桌面宠物通用图标">
+<img src="assets/app_icon_1024.png" width="128" alt="PawDesk macOS 桌面宠物图标">
 
-一款用原生 Swift + AppKit 编写的轻量级 macOS 桌面宠物框架。以透明无边框悬浮窗运行，支持**热切换多皮肤**、**待机眨眼与鼠标眼神跟随**、**全局打字同步**、**多显示器跨屏跟随**、**ScreenCaptureKit 2D 像素级文字避让**，以及 **GitHub Releases 一键自动更新**。
+**PawDesk** 是一款用原生 Swift + AppKit 编写的轻量级 macOS 桌面宠物框架。以透明无边框悬浮窗运行，支持**热切换多皮肤**、**待机眨眼与鼠标眼神跟随**、**全局打字同步**、**多显示器跨屏跟随**、**ScreenCaptureKit 2D 像素级文字避让**，以及 **GitHub Releases 一键自动更新**。
 
 ## 内置皮肤
 
@@ -18,12 +18,12 @@
 
 当前内置 App 适用于 Apple Silicon Mac。
 
-从 [GitHub Releases](https://github.com/kimchou825/kunkun-pet/releases/latest) 下载压缩包解压后打开 `KunKunPet.app`，或克隆仓库运行：
+从 [GitHub Releases](https://github.com/kimchou825/PawDesk/releases/latest) 下载压缩包解压后打开 `PawDesk.app`，或克隆仓库运行：
 
 ```bash
-git clone https://github.com/kimchou825/kunkun-pet.git
-cd kunkun-pet
-open KunKunPet.app
+git clone https://github.com/kimchou825/PawDesk.git
+cd PawDesk
+open PawDesk.app
 ```
 
 程序启动后以菜单栏后台应用运行（不占 Dock 图标），状态栏图标由当前皮肤自动决定（默认 `🐾`）。
@@ -49,7 +49,7 @@ open KunKunPet.app
 本程序采用**严格隔离的皮肤包架构**——切换皮肤时会清空旧皮肤的动作帧、台词和状态栏图标，不会串台。
 
 - **内置皮肤目录**：`assets/skins/<皮肤ID>/`
-- **用户自定义皮肤目录**：`~/Library/Application Support/KunKunPet/skins/<皮肤ID>/`（右键菜单「🎨 切换皮肤 → 📂 打开自定义皮肤目录」一键直达）
+- **用户自定义皮肤目录**：`~/Library/Application Support/PawDesk/skins/<皮肤ID>/`
 
 每个皮肤目录至少包含 `idle_0.png`（256×256 透明底 PNG）和可选的 `skin.json`，即可自定义：
 - 皮肤显示名（`name`）与状态栏图标（`menuBarIcon` Emoji 或 `menuBarIconImage` PNG）
@@ -66,10 +66,10 @@ open KunKunPet.app
 不开启任何权限也可正常使用基础待机、走路、拖拽、眼神跟随和换皮肤。
 
 ### 1. 全局打字同步（输入监控 + 辅助功能）
-在「系统设置 → 隐私与安全性」的 **输入监控** 和 **辅助功能** 中添加并启用 `KunKunPet.app`，重启程序即可生效。代码仅监听按键触发事件以切换打字帧，**不读取或记录任何输入内容**。
+在「系统设置 → 隐私与安全性」的 **输入监控** 和 **辅助功能** 中添加并启用 `PawDesk.app`，重启程序即可生效。代码仅监听按键触发事件以切换打字帧，**不读取或记录任何输入内容**。
 
 ### 2. 智能避让文字（屏幕录制）
-在「系统设置 → 隐私与安全性 → 录屏与系统录音」中添加并启用 `KunKunPet.app`，重启生效。
+在「系统设置 → 隐私与安全性 → 录屏与系统录音」中添加并启用 `PawDesk.app`，重启生效。
 - 程序通过 `ScreenCaptureKit` 在本机内存中分析像素边缘密度（排除桌宠自身，不落盘、不上传）；
 - 待机时每 1.5 秒及拖动松手后自动检查脚下是否压字，若压字则 2D 扫描周围寻找最近空白区并平滑走过去；
 - 未授权或截屏失败时会自动熔断暂停检测，不会循环弹窗打扰。
@@ -80,7 +80,7 @@ open KunKunPet.app
 
 | 路径 | 用途 |
 | --- | --- |
-| `KunKunPet.swift` | 窗口渲染、动画状态机、多皮肤加载、跨屏寻路、文字避让、自动更新 |
+| `PawDesk.swift` | 窗口渲染、动画状态机、多皮肤加载、跨屏寻路、文字避让、自动更新 |
 | `assets/skins/` | 内置皮肤包目录（默认含 `kunkun`） |
 | `skills/create-pet-skin/SKILL.md` | 给 AI Agent 使用的皮肤包制作规范 Skill |
 | `build.sh` | 编译、使用本机 `KunKunPet Dev` 证书签名并重启 App |
@@ -104,9 +104,9 @@ open KunKunPet.app
 如果没有本机 `KunKunPet Dev` 证书，可用临时签名编译：
 
 ```bash
-swiftc KunKunPet.swift \
+swiftc PawDesk.swift \
   -framework Cocoa -framework ApplicationServices -framework ScreenCaptureKit \
-  -o KunKunPet.app/Contents/MacOS/KunKunPet
-codesign --force --deep --sign - KunKunPet.app
-open KunKunPet.app
+  -o PawDesk.app/Contents/MacOS/PawDesk
+codesign --force --deep --sign - PawDesk.app
+open PawDesk.app
 ```

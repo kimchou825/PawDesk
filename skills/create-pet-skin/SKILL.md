@@ -5,7 +5,7 @@ description: Create, package, and install custom desktop pet skin packs (sprites
 
 # Creating a Desktop Pet Skin Pack
 
-This skill defines the exact contract for creating a drop-in **Skin Pack** for the macOS Desktop Pet app (`KunKunPet.app`). Skins are hot-loaded at runtime without recompiling Swift code, and all actions, quotes, eye coordinates, and menu bar icons are strictly isolated per skin.
+This skill defines the exact contract for creating a drop-in **Skin Pack** for the macOS Desktop Pet app (`PawDesk.app`). Skins are hot-loaded at runtime without recompiling Swift code, and all actions, quotes, eye coordinates, and menu bar icons are strictly isolated per skin.
 
 ---
 
@@ -14,9 +14,9 @@ This skill defines the exact contract for creating a drop-in **Skin Pack** for t
 Each skin lives in its own folder named `<skin-id>` (lowercase alphanumeric, `-`, `_`, e.g., `cat`, `shiba`, `pikachu`):
 
 - **User custom skins directory (recommended for runtime installation without touching the app bundle):**
-  `~/Library/Application Support/KunKunPet/skins/<skin-id>/`
+  `~/Library/Application Support/PawDesk/skins/<skin-id>/`
 - **Bundled skins directory (when contributing a built-in skin to this repo):**
-  `assets/skins/<skin-id>/` (and synced to `KunKunPet.app/Contents/Resources/assets/skins/<skin-id>/`)
+  `assets/skins/<skin-id>/` (and synced to `PawDesk.app/Contents/Resources/assets/skins/<skin-id>/`)
 
 A folder is automatically recognized as a valid skin if it contains **`idle_0.png`**.
 
@@ -116,5 +116,5 @@ Place an optional `skin.json` inside `<skin-id>/skin.json`. Every field is optio
    - Record the detected eye centers, safe travel radii, and pupil size in `skin.json` under `"eyes"`.
 4. **Write `skin.json`** with the skin's custom `name`, `menuBarIcon` (or `menuBarIconImage`), `action1*` / `action2*`, and character-fitting `quotes`.
 5. **Install & Hot-Reload**:
-   - Copy the skin folder to `~/Library/Application Support/KunKunPet/skins/<skin-id>/`.
+   - Copy the skin folder to `~/Library/Application Support/PawDesk/skins/<skin-id>/`.
    - Tell the user to right-click the pet → **`🎨 切换皮肤 → 🔄 重新扫描皮肤`** and select the new skin!
