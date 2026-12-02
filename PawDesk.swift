@@ -543,6 +543,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var avoidText: Bool = (UserDefaults.standard.object(forKey: "avoidTextEnabled") as? Bool) ?? true
     var screenCaptureFailed: Bool = false
     var followMouseScreen: Bool = true
+    var hideInScreenShare: Bool = (UserDefaults.standard.object(forKey: "hideInScreenShareEnabled") as? Bool) ?? true
     var mouseOtherScreenSince: Date? = nil
     var lastTextCheckTime: Date = .distantPast
     var isCheckingText: Bool = false
@@ -980,6 +981,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         mirrorPetView = PetView(frame: NSRect(origin: .zero, size: NSSize(width: 10, height: 10)))
         mirrorWindow.contentView = mirrorPetView
         mirrorWindow.orderOut(nil)
+        applyScreenSharePrivacy()
 
         NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown]) { [weak self] event in
             guard let self = self, event.window == self.window else { return event }
@@ -1088,12 +1090,27 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         reminderItem.submenu = reminderMenu
         menu.addItem(reminderItem)
 
-        let walkTitle = autoWalk ? "自动溜达：开" : "自动溜达：关（原地待机）"
-        menu.addItem(menuItem(walkTitle, symbol: "figure.walk", action: #selector(toggleAutoWalk)))
-        let avoidTitle = avoidText ? "智能避让文字：开" : "智能避让文字：关"
-        menu.addItem(menuItem(avoidTitle, symbol: "eye", action: #selector(toggleAvoidText)))
-        let followTitle = followMouseScreen ? "自动跨屏跟随：开" : "自动跨屏跟随：关"
-        menu.addItem(menuItem(followTitle, symbol: "display", action: #selector(toggleFollowMouseScreen)))
+        let prefsMenu = NSMenu()
+        let walkItem = menuItem(autoWalk ? "自动溜达" : "自动溜达（原地待机）", symbol: "figure.walk", action: #selector(toggleAutoWalk))
+        walkItem.state = autoWalk ? .on : .off
+        prefsMenu.addItem(walkItem)
+
+        let avoidItem = menuItem("智能避让文字", symbol: "eye", action: #selector(toggleAvoidText))
+        avoidItem.state = avoidText ? .on : .off
+        prefsMenu.addItem(avoidItem)
+
+        let followItem = menuItem("自动跨屏跟随", symbol: "display", action: #selector(toggleFollowMouseScreen))
+        followItem.state = followMouseScreen ? .on : .off
+        prefsMenu.addItem(followItem)
+
+        let shareItem = menuItem("投屏共享隐身", symbol: "rectangle.on.rectangle.slash", action: #selector(toggleHideInScreenShare))
+        shareItem.state = hideInScreenShare ? .on : .off
+        prefsMenu.addItem(shareItem)
+
+        let prefsRoot = menuItem("偏好设置", symbol: "gearshape")
+        prefsRoot.submenu = prefsMenu
+        menu.addItem(prefsRoot)
+
         if eventTap == nil {
             menu.addItem(menuItem("未获键盘权限（点此去「输入监控」授权）", symbol: "exclamationmark.triangle", action: #selector(openInputMonitoringSettings)))
         }
@@ -1248,6 +1265,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.hidesOnDeactivate = false
+        panel.sharingType = hideInScreenShare ? .none : .readOnly
         panel.alphaValue = 0
 
         let frames = reminderFrames(for: kind)
@@ -1518,13 +1536,29 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if avoidText && !CGPreflightScreenCaptureAccess() {
             CGRequestScreenCaptureAccess()
         }
-        statusItem.menu = buildMenu()
+        statusItem.menu = buildMenu(includeEasterEggs: true)
         showBubble(avoidText ? "已开启文字避让 👀" : "已关闭文字避让", duration: 2.0)
     }
 
     @objc func toggleFollowMouseScreen() {
         followMouseScreen.toggle()
+        statusItem.menu = buildMenu(includeEasterEggs: true)
         showBubble(followMouseScreen ? "已开启自动跨屏跟随 🖥️" : "已关闭自动跨屏跟随", duration: 2.0)
+    }
+
+    private func applyScreenSharePrivacy() {
+        let sharing: NSWindow.SharingType = hideInScreenShare ? .none : .readOnly
+        window?.sharingType = sharing
+        mirrorWindow?.sharingType = sharing
+        reminderBannerPanel?.sharingType = sharing
+    }
+
+    @objc func toggleHideInScreenShare() {
+        hideInScreenShare.toggle()
+        UserDefaults.standard.set(hideInScreenShare, forKey: "hideInScreenShareEnabled")
+        applyScreenSharePrivacy()
+        statusItem.menu = buildMenu(includeEasterEggs: true)
+        showBubble(hideInScreenShare ? "共享屏幕时对方看不见我啦 🙈" : "已关闭投屏隐身（可录屏）", duration: 2.2)
     }
 
     private func startWalking(to target: NSPoint, on targetScreen: NSScreen?) {
@@ -1604,6 +1638,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         escapeTarget = nil
         walkWaypoints = []
         state = autoWalk ? .walk : .idle
+        statusItem.menu = buildMenu(includeEasterEggs: true)
         if autoWalk {
             nextIdleWalkSwitch = Date().addingTimeInterval(Double.random(in: 3.0...5.0))
         }
