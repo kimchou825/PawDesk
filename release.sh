@@ -22,7 +22,7 @@ ZIP="$DIST/PawDesk-v${VERSION}.zip"
 # 2. Build & sign with trusted local certificate
 swiftc "$DIR/PawDesk.swift" \
   -o "$APP/Contents/MacOS/PawDesk" \
-  -framework Cocoa -framework ApplicationServices -framework ScreenCaptureKit
+  -framework Cocoa -framework ApplicationServices -framework ScreenCaptureKit -framework Vision
 codesign --force --deep --sign "KunKunPet Dev" "$APP"
 
 # 3. Package PawDesk.app into zip (preserving macOS bundle & signature)

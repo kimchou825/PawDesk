@@ -1,6 +1,7 @@
 import Cocoa
 import ApplicationServices
 import ScreenCaptureKit
+import Vision
 
 struct SkinEyeConfig: Codable {
     var left: [Double]?      // [cx, cy, maxRX, maxRY] on 256x256 canvas
@@ -1003,6 +1004,59 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
+    private func extractReleaseNotes(from html: String) -> String {
+        // GitHub Release page wraps the release notes body in <div ... class="markdown-body ...">...</div>
+        let pattern = #"<div[^>]*class="[^"]*markdown-body[^"]*"[^>]*>([\s\S]*?)</div>"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+              let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+              let range = Range(match.range(at: 1), in: html) else {
+            return ""
+        }
+        var text = String(html[range])
+        // Convert common block/list HTML tags into readable plain text with bullets & newlines
+        let replacements: [(String, String)] = [
+            (#"<li[^>]*>"#, "\n• "),
+            (#"</(p|div|h[1-6]|li|tr|blockquote)>"#, "\n"),
+            (#"<br\s*/?>"#, "\n"),
+            (#"<[^>]+>"#, ""),
+            (#"&amp;"#, "&"),
+            (#"&lt;"#, "<"),
+            (#"&gt;"#, ">"),
+            (#"&quot;"#, "\""),
+            (#"&#39;"#, "'"),
+            (#"&nbsp;"#, " ")
+        ]
+        for (pat, rep) in replacements {
+            if let r = try? NSRegularExpression(pattern: pat, options: [.caseInsensitive]) {
+                text = r.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: rep)
+            }
+        }
+        // Collapse excessive blank lines
+        let lines = text
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        return lines.joined(separator: "\n")
+    }
+
+    private func makeScrollableNotesView(text: String) -> NSView {
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 380, height: 180))
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        scroll.drawsBackground = true
+
+        let tv = NSTextView(frame: NSRect(x: 0, y: 0, width: 365, height: 180))
+        tv.isEditable = false
+        tv.isSelectable = true
+        tv.drawsBackground = false
+        tv.font = NSFont.systemFont(ofSize: 12.5)
+        tv.textColor = .labelColor
+        tv.textContainerInset = NSSize(width: 8, height: 8)
+        tv.string = text
+        scroll.documentView = tv
+        return scroll
+    }
+
     private func checkForUpdates(manual: Bool) {
         guard !isCheckingUpdate else { return }
         isCheckingUpdate = true
@@ -1017,7 +1071,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         var req = URLRequest(url: latestURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
         req.setValue("PawDesk/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
-        URLSession.shared.dataTask(with: req) { [weak self] _, response, error in
+        URLSession.shared.dataTask(with: req) { [weak self] pageData, response, error in
             guard let self = self else { return }
             if let error = error {
                 DispatchQueue.main.async {
@@ -1039,6 +1093,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                 }
                 return
+            }
+
+            let releaseNotes: String
+            if let pageData = pageData, let pageHTML = String(data: pageData, encoding: .utf8) {
+                releaseNotes = self.extractReleaseNotes(from: pageHTML)
+            } else {
+                releaseNotes = ""
             }
 
             let htmlURL = finalURL.absoluteString
@@ -1080,7 +1141,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     self.showBubble("发现新版本 \(tagName) 🎉", duration: 4.0)
                     let alert = NSAlert()
                     alert.messageText = "发现 PawDesk 新版本 \(tagName)"
-                    alert.informativeText = "当前版本：v\(self.currentVersion)\n最新版本：\(tagName)\n\n点击下方按钮即可自动下载并重启更新。"
+                    alert.informativeText = "当前版本：v\(self.currentVersion) → 最新版本：\(tagName)"
+                    if !releaseNotes.isEmpty {
+                        alert.accessoryView = self.makeScrollableNotesView(text: "【更新公告】\n" + releaseNotes)
+                    } else {
+                        alert.informativeText += "\n\n点击下方按钮即可自动下载并重启更新。"
+                    }
                     alert.alertStyle = .informational
                     if zipURLStr != nil {
                         alert.addButton(withTitle: "立即一键更新")
@@ -1557,6 +1623,33 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         return (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
     }
 
+    private func detectTextRectsInAppKit(cgImg: CGImage, screenFrame: CGRect) -> [CGRect] {
+        let req = VNRecognizeTextRequest()
+        // .accurate is required for Chinese (zh-Hans) recognition on macOS Vision!
+        req.recognitionLevel = .accurate
+        req.usesLanguageCorrection = false
+        req.recognitionLanguages = ["zh-Hans", "en-US"]
+        req.minimumTextHeight = 0.006
+
+        let handler = VNImageRequestHandler(cgImage: cgImg, options: [:])
+        do {
+            try handler.perform([req])
+        } catch {
+            return []
+        }
+        guard let obs = req.results else { return [] }
+        // Vision boundingBox is normalized [0,1] with bottom-left origin — same Y direction as AppKit!
+        return obs.map { o in
+            let b = o.boundingBox
+            return CGRect(
+                x: screenFrame.minX + b.minX * screenFrame.width,
+                y: screenFrame.minY + b.minY * screenFrame.height,
+                width: b.width * screenFrame.width,
+                height: b.height * screenFrame.height
+            ).insetBy(dx: -8, dy: -6)
+        }
+    }
+
     private func checkUnderSelfAndEscapeAsync() {
         guard !screenCaptureFailed, CGPreflightScreenCaptureAccess(), let screen = (window.screen ?? NSScreen.main), !isCheckingText else { return }
         let sFrame = screen.frame
@@ -1573,7 +1666,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
             let content: SCShareableContent
             do {
-                content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
             } catch {
                 DispatchQueue.main.async { self.screenCaptureFailed = true }
                 self.logDebug("SCShareableContent failed, pausing screen capture: \(error.localizedDescription)")
@@ -1582,59 +1675,43 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             guard let display = content.displays.first(where: { $0.displayID == targetDisplayID }) ?? content.displays.first else {
                 return
             }
+
             let excluded = content.windows.filter { $0.windowID == winNum }
             let filter = SCContentFilter(display: display, excludingWindows: excluded)
 
-            // Capture full display once at 1/2 scale for fast 2D blank-spot search
-            let mapW = max(160, Int(display.frame.width / 2))
-            let mapH = max(100, Int(display.frame.height / 2))
             let cfg = SCStreamConfiguration()
-            cfg.width = mapW
-            cfg.height = mapH
+            cfg.width = Int(display.frame.width)
+            cfg.height = Int(display.frame.height)
             cfg.showsCursor = false
 
             guard let cgImg = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) else {
                 return
             }
 
-            var gray = [UInt8](repeating: 0, count: mapW * mapH)
-            let cs = CGColorSpaceCreateDeviceGray()
-            guard let ctx = CGContext(data: &gray, width: mapW, height: mapH, bitsPerComponent: 8, bytesPerRow: mapW, space: cs, bitmapInfo: CGImageAlphaInfo.none.rawValue) else {
-                return
-            }
-            ctx.draw(cgImg, in: CGRect(x: 0, y: 0, width: mapW, height: mapH))
+            let textRects = self.detectTextRectsInAppKit(cgImg: cgImg, screenFrame: sFrame)
+            guard !textRects.isEmpty else { return }
 
-            let scaleX = CGFloat(mapW) / display.frame.width
-            let scaleY = CGFloat(mapH) / display.frame.height
-
-            func densityAt(appKitOrigin: NSPoint) -> Double {
-                let bodyCenterX = appKitOrigin.x + winFrame.width / 2 - sFrame.minX
-                let bodyCenterY_cg = sFrame.height - (appKitOrigin.y + 12 + curPetSize / 2 - sFrame.minY)
-                let boxW = Int(curPetSize * 0.8 * scaleX)
-                let boxH = Int(curPetSize * 0.8 * scaleY)
-                let x1 = max(0, min(mapW - 2, Int(bodyCenterX * scaleX) - boxW / 2))
-                let y1 = max(0, min(mapH - 2, Int(bodyCenterY_cg * scaleY) - boxH / 2))
-                let x2 = max(x1 + 1, min(mapW - 1, x1 + boxW))
-                let y2 = max(y1 + 1, min(mapH - 1, y1 + boxH))
-                var edges = 0
-                let total = (x2 - x1) * (y2 - y1)
-                for y in y1..<y2 {
-                    let row = y * mapW
-                    let nextRow = (y + 1) * mapW
-                    for x in x1..<x2 {
-                        let c = Int(gray[row + x])
-                        if abs(c - Int(gray[row + x + 1])) > 14 || abs(c - Int(gray[nextRow + x])) > 14 {
-                            edges += 1
-                        }
+            func overlapArea(at appKitOrigin: NSPoint) -> CGFloat {
+                let body = CGRect(
+                    x: appKitOrigin.x + winFrame.width / 2 - curPetSize * 0.42,
+                    y: appKitOrigin.y + 6,
+                    width: curPetSize * 0.84,
+                    height: curPetSize * 0.88
+                )
+                var area: CGFloat = 0
+                for tr in textRects {
+                    let inter = body.intersection(tr)
+                    if !inter.isNull {
+                        area += inter.width * inter.height
                     }
                 }
-                return Double(edges) / Double(max(1, total))
+                return area
             }
 
-            let curDense = densityAt(appKitOrigin: winFrame.origin)
-            guard curDense > 0.010 else { return }
+            let curOverlap = overlapArea(at: winFrame.origin)
+            guard curOverlap > 30 else { return }
 
-            // Search 2D grid around current position for the nearest blank area
+            // Search 2D grid around current position for the nearest spot with ZERO text overlap
             var bestPoint: NSPoint? = nil
             var bestScore: Double = Double.greatestFiniteMagnitude
             let step: CGFloat = 48
@@ -1649,10 +1726,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 while x <= maxX {
                     let cand = NSPoint(x: x, y: y)
                     let dist = hypot(x - winFrame.origin.x, y - winFrame.origin.y)
-                    if dist >= 40 && dist <= 700 {
-                        let d = densityAt(appKitOrigin: cand)
-                        // Strongly prefer truly blank spots (d < 0.005), then shortest distance
-                        let score = (d <= 0.005 ? 0.0 : d * 20000.0) + Double(dist)
+                    if dist >= 40 && dist <= 750 {
+                        let ov = overlapArea(at: cand)
+                        let score = Double(ov) * 20.0 + Double(dist)
                         if score < bestScore {
                             bestScore = score
                             bestPoint = cand
@@ -1729,7 +1805,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
             let content: SCShareableContent
             do {
-                content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
             } catch {
                 DispatchQueue.main.async { self.screenCaptureFailed = true }
                 self.logDebug("SCShareableContent failed, pausing screen capture: \(error.localizedDescription)")
@@ -1738,31 +1814,48 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             guard let display = content.displays.first(where: { $0.displayID == targetDisplayID }) ?? content.displays.first else {
                 return
             }
+
+            let aheadBoxAppKit = CGRect(
+                x: curDir > 0 ? (winFrame.midX + curPetSize * 0.3) : (winFrame.midX - curPetSize * 0.3 - 80),
+                y: winFrame.minY + 8,
+                width: 80,
+                height: curPetSize * 0.85
+            )
+            let aheadBoxCG = CGRect(
+                x: display.frame.minX + (aheadBoxAppKit.minX - sFrame.minX),
+                y: display.frame.minY + (sFrame.height - (aheadBoxAppKit.maxY - sFrame.minY)),
+                width: aheadBoxAppKit.width,
+                height: aheadBoxAppKit.height
+            )
+            let hasAppWindowAhead = content.windows.contains { w in
+                w.windowID != winNum && w.windowLayer == 0 && w.isOnScreen && w.frame.intersects(aheadBoxCG)
+            }
+            guard hasAppWindowAhead else { return }
+
             let excluded = content.windows.filter { $0.windowID == winNum }
             let filter = SCContentFilter(display: display, excludingWindows: excluded)
 
-            let sampleW: CGFloat = 48
-            let sampleH: CGFloat = 64
-            let localY_cg = sFrame.height - (winFrame.minY - sFrame.minY + 12) - sampleH
-            let sampleY_cg = display.frame.minY + localY_cg
+            let localRect = CGRect(
+                x: max(0, min(display.frame.width - 32, aheadBoxCG.minX - display.frame.minX)),
+                y: max(0, min(display.frame.height - 32, aheadBoxCG.minY - display.frame.minY)),
+                width: min(aheadBoxCG.width, display.frame.width),
+                height: min(aheadBoxCG.height, display.frame.height)
+            )
+            let cfg = SCStreamConfiguration()
+            cfg.sourceRect = localRect
+            cfg.width = max(32, Int(localRect.width))
+            cfg.height = max(32, Int(localRect.height))
+            cfg.showsCursor = false
 
-            let localAheadX = (curDir > 0 ? (winFrame.midX + curPetSize * 0.35) : (winFrame.midX - curPetSize * 0.35 - sampleW)) - sFrame.minX
-            let localBehindX = (curDir > 0 ? (winFrame.midX - curPetSize * 0.35 - sampleW) : (winFrame.midX + curPetSize * 0.35)) - sFrame.minX
-            let aheadX = display.frame.minX + localAheadX
-            let behindX = display.frame.minX + localBehindX
-
-            let aheadDense = await self.measureEdgeDensity(filter: filter, rect: CGRect(x: aheadX, y: sampleY_cg, width: sampleW, height: sampleH), displayFrame: display.frame)
-            if aheadDense > 0.04 {
-                let behindDense = await self.measureEdgeDensity(filter: filter, rect: CGRect(x: behindX, y: sampleY_cg, width: sampleW, height: sampleH), displayFrame: display.frame)
+            guard let cgImg = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) else {
+                return
+            }
+            let textRects = self.detectTextRectsInAppKit(cgImg: cgImg, screenFrame: aheadBoxAppKit)
+            if !textRects.isEmpty {
                 DispatchQueue.main.async {
-                    guard self.state == .walk else { return }
-                    if behindDense <= 0.04 {
-                        self.direction *= -1
-                        self.petView.faceLeft = self.direction < 0
-                    } else {
-                        self.state = .idle
-                        self.nextIdleWalkSwitch = Date().addingTimeInterval(Double.random(in: 12.0...20.0))
-                    }
+                    guard self.state == .walk && !self.isEscapingText else { return }
+                    self.direction *= -1
+                    self.petView.faceLeft = self.direction < 0
                 }
             }
         }
