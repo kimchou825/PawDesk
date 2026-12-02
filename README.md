@@ -60,13 +60,12 @@ open PawDesk.app
 - **内置皮肤目录**：`assets/skins/<皮肤ID>/`
 - **用户自定义皮肤目录**：`~/Library/Application Support/PawDesk/skins/<皮肤ID>/`
 
-每个皮肤目录至少包含 `idle_0.png`（256×256 透明底 PNG）和可选的 `skin.json`，即可自定义：
-- 皮肤显示名（`name`）与状态栏图标（`menuBarIcon` Emoji 或 `menuBarIconImage` PNG）
-- 专属动作与扩展彩蛋（`action1*` / `action2*`、`extraActions`，支持自定义稀有度权重 `randomWeight`）
-- 情境彩蛋触发绑定（`greetingActionId`、`doubleClickActionId`、`rapidClickActionId`、`shakeActionId`、`typingBurstActionId`、`careActionId`、`escapeDoneActionId`）
-- 拖拽/打盹动画与灵体悬浮待机（`dragPrefix`、`sleepPrefix`、`autoSleepSeconds`、`floatIdle`）
-- 专属台词库与分时段问候（`timeGreetings` 早/午/晚/深夜自动切换、`greeting`、`quotes`、`escapeQuotes`、`crossScreenQuotes`、`dragQuotes`、`sleepQuote`、`wakeQuote`）
-- 眼神跟随坐标与眼眶裁切区（`eyes`、`leftClip` / `rightClip`）
+每个皮肤目录只需放一张 `idle_0.png`（256×256 透明底 PNG）和可选的 `skin.json`，即可定制：
+
+- **身份与图标**：自定义显示名称、状态栏 Emoji 或彩色小图标
+- **动画与表现**：行走、打字、拖拽抗议、自动打盹、悬浮呼吸，以及眼神跟随与眼眶裁切
+- **专属彩蛋与稀有度**：配置扩展动作与随机抽卡权重，并绑定双击、四连点、摇晃、狂敲键盘、久坐关怀等情境触发
+- **专属台词与分时段问候**：支持早 / 午 / 晚 / 深夜自动问候，以及日常、避让、跨屏、拖拽、睡醒等场景台词
 
 > **给其他 AI Agent 的皮肤制作 Skill**：完整规范、切图抠图与坐标校准指南见 [skills/create-pet-skin/SKILL.md](skills/create-pet-skin/SKILL.md)。
 
