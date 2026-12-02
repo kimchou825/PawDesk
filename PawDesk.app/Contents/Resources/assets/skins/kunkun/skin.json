@@ -5,9 +5,31 @@
   "action1Title": "🏀 打篮球",
   "action1Prefix": "bball",
   "action1Quote": "唱、跳、rap、篮球 🏀",
+  "action1RandomWeight": 5,
   "action2Title": "🕺 铁山靠 / 唱跳",
   "action2Prefix": "dance",
   "action2Quote": "鸡你太美~ 🐥",
+  "action2RandomWeight": 2,
+  "greetingActionId": "action1",
+  "doubleClickActionId": "action2",
+  "rapidClickActionId": "ball_bounce",
+  "extraActions": [
+    {
+      "id": "ball_bounce",
+      "title": "🏀 篮球弹飞",
+      "prefix": "ball_bounce",
+      "frameCount": 4,
+      "fps": 3.5,
+      "duration": 1.8,
+      "quotes": ["哎哟，球差点跑了！"],
+      "style": "once",
+      "randomWeight": 0
+    }
+  ],
+  "shakeActionId": "action1",
+  "typingBurstActionId": "action1",
+  "careActionId": "action2",
+  "careIntervalMinutes": 30.0,
   "quotes": [
     "鸡你太美~",
     "练习时长两年半",

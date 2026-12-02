@@ -14,18 +14,20 @@ struct SkinEyeConfig: Codable {
 struct SkinExtraActionConfig: Codable {
     var id: String?
     var title: String
+    var triggerHint: String? // Shown in menu bar's Easter Egg submenu (e.g. "连打30字")
     var prefix: String
     var frameCount: Int?
     var fps: Double?
     var duration: Double?
     var quotes: [String]?
-    var style: String?       // "normal" | "evil" | "float" | "shock" | "calm"
-    var randomWeight: Int?   // Default 1; set 0 for menu / rapid-click only
+    var style: String?       // "normal" | "evil" | "float" | "shock" | "calm" | "once"
+    var randomWeight: Int?   // Default 1; set 0 for situational/easter-egg trigger only
 }
 
 struct LoadedExtraAction {
     let id: String
     let title: String
+    let triggerHint: String?
     let frames: [NSImage]
     let fps: Double
     let duration: TimeInterval
@@ -34,19 +36,31 @@ struct LoadedExtraAction {
     let randomWeight: Int
 }
 
+struct SkinTimeGreetings: Codable {
+    var morning: String?    // 05:00 - 11:59
+    var afternoon: String?  // 12:00 - 17:59
+    var evening: String?    // 18:00 - 22:59
+    var night: String?      // 23:00 - 04:59
+}
+
 struct SkinConfig: Codable {
     var name: String?
     var menuBarIcon: String?      // Emoji or short text for macOS menu bar (e.g. "🏀", default "🐾")
     var menuBarIconImage: String? // Optional PNG filename in skin dir (e.g. "menubar_icon.png", 36x36)
     var greeting: String?
-    var action1Title: String?     // Shown in menu ONLY if action1 frames exist
+    var timeGreetings: SkinTimeGreetings? // Optional time-of-day greetings overriding `greeting`
+    var action1Title: String?     // Shown in menu bar Easter Egg submenu ONLY if action1 frames exist
+    var action1TriggerHint: String?
     var action1Prefix: String?    // Default "bball" (also checks "action1")
     var action1Quote: String?
     var action1Style: String?     // Optional motion style: "normal" | "evil" | "float" | "shock" | "calm"
-    var action2Title: String?     // Shown in menu ONLY if action2 frames exist
+    var action1RandomWeight: Int? // Default 5 (higher = more common, 1 = rare SSR, 0 = trigger-only)
+    var action2Title: String?     // Shown in menu bar Easter Egg submenu ONLY if action2 frames exist
+    var action2TriggerHint: String?
     var action2Prefix: String?    // Default "dance" (also checks "action2")
     var action2Quote: String?
     var action2Style: String?     // Optional motion style: "normal" | "evil" | "float" | "shock" | "calm"
+    var action2RandomWeight: Int? // Default 5
     var quotes: [String]?
     var escapeQuotes: [String]?
     var crossScreenQuotes: [String]?
@@ -59,7 +73,14 @@ struct SkinConfig: Codable {
     var sleepQuote: String?
     var wakeQuote: String?
     var autoSleepSeconds: Double?
-    var rapidClickActionId: String?
+    var greetingActionId: String?     // Triggered on launch / skin switch / cross-screen arrival
+    var doubleClickActionId: String?  // Triggered on quick double-click (< 0.45s)
+    var rapidClickActionId: String?   // Triggered on 4+ rapid clicks (< 2.4s)
+    var shakeActionId: String?        // Triggered after vigorously shaking pet while dragging
+    var typingBurstActionId: String?  // Triggered after pausing from 30+ keystrokes in 8s
+    var careActionId: String?         // Triggered periodically every careIntervalMinutes
+    var careIntervalMinutes: Double?  // Default 30 minutes when careActionId is set
+    var escapeDoneActionId: String?   // Optional 30% trigger upon finishing text avoidance
     var floatIdle: Bool?
 }
 
@@ -253,18 +274,46 @@ class PetView: NSView {
     }
 
     private func drawSpeechBubble(text: String) {
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
-            .foregroundColor: NSColor(calibratedRed: 0.12, green: 0.12, blue: 0.14, alpha: 1.0)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineBreakMode = .byWordWrapping
+
+        let padX: CGFloat = 12
+        let maxBubbleW = bounds.width - 6
+        let maxTextW = max(40, maxBubbleW - padX * 2)
+
+        var fontSize: CGFloat = 12
+        var attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: fontSize, weight: .semibold),
+            .foregroundColor: NSColor(calibratedRed: 0.12, green: 0.12, blue: 0.14, alpha: 1.0),
+            .paragraphStyle: paragraph
         ]
-        let attrStr = NSAttributedString(string: text, attributes: attrs)
-        let textSize = attrStr.size()
-        let padX: CGFloat = 14
-        let padY: CGFloat = 5
-        let bubbleW = min(bounds.width - 6, textSize.width + padX * 2)
-        let bubbleH = textSize.height + padY * 2
+        var attrStr = NSAttributedString(string: text, attributes: attrs)
+        let singleSize = attrStr.size()
+
+        var drawSize: NSSize
+        var padY: CGFloat = 5
+        if singleSize.width <= maxTextW {
+            drawSize = NSSize(width: ceil(singleSize.width), height: ceil(singleSize.height))
+        } else {
+            // Auto-wrap onto 2 lines at 11pt so longer quotes never overflow the bubble box
+            fontSize = 11
+            paragraph.lineSpacing = 1.5
+            attrs[.font] = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
+            attrs[.paragraphStyle] = paragraph
+            attrStr = NSAttributedString(string: text, attributes: attrs)
+            let wrapped = attrStr.boundingRect(
+                with: NSSize(width: maxTextW, height: 34),
+                options: [.usesLineFragmentOrigin, .usesFontLeading]
+            )
+            drawSize = NSSize(width: ceil(min(maxTextW, wrapped.width)), height: ceil(min(32, wrapped.height)))
+            padY = 4
+        }
+
+        let bubbleW = min(maxBubbleW, drawSize.width + padX * 2)
+        let bubbleH = drawSize.height + padY * 2
         let bubbleX = (bounds.width - bubbleW) / 2
-        let bubbleY = bounds.height - bubbleH - 4
+        let bubbleY = bounds.height - bubbleH - 2
 
         let bubbleRect = NSRect(x: bubbleX, y: bubbleY, width: bubbleW, height: bubbleH)
         let path = NSBezierPath(roundedRect: bubbleRect, xRadius: 10, yRadius: 10)
@@ -276,12 +325,12 @@ class PetView: NSView {
         path.stroke()
 
         let textRect = NSRect(
-            x: bubbleRect.minX + (bubbleW - textSize.width) / 2,
-            y: bubbleRect.minY + (bubbleH - textSize.height) / 2,
-            width: textSize.width,
-            height: textSize.height
+            x: bubbleRect.minX + (bubbleW - drawSize.width) / 2,
+            y: bubbleRect.minY + (bubbleH - drawSize.height) / 2,
+            width: drawSize.width,
+            height: drawSize.height
         )
-        attrStr.draw(in: textRect)
+        attrStr.draw(with: textRect, options: [.usesLineFragmentOrigin, .usesFontLeading])
     }
 }
 
@@ -309,7 +358,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var state: PetState = .idle
     var stateStartTick: Double = 0
     var autoWalk: Bool = true
-    var avoidText: Bool = UserDefaults.standard.bool(forKey: "avoidTextEnabled")
+    var avoidText: Bool = (UserDefaults.standard.object(forKey: "avoidTextEnabled") as? Bool) ?? true
     var screenCaptureFailed: Bool = false
     var followMouseScreen: Bool = true
     var mouseOtherScreenSince: Date? = nil
@@ -343,18 +392,36 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var activeMenuBarIcon: String = "🐾"
     var activeMenuBarIconImage: NSImage? = nil
     var activeGreeting: String = ""
+    var activeTimeGreetings: SkinTimeGreetings? = nil
     var activeAction1Title: String = ""
+    var activeAction1TriggerHint: String? = nil
     var activeAction1Quote: String = ""
     var activeAction1Style: String = "normal"
+    var activeAction1Weight: Int = 5
     var activeAction2Title: String = ""
+    var activeAction2TriggerHint: String? = nil
     var activeAction2Quote: String = ""
     var activeAction2Style: String = "normal"
+    var activeAction2Weight: Int = 5
     var activeDragQuotes: [String] = []
     var activeSleepQuote: String = ""
     var activeWakeQuote: String = ""
     var activeAutoSleepSeconds: TimeInterval? = nil
+    var activeGreetingActionId: String? = nil
+    var activeDoubleClickActionId: String? = nil
     var activeRapidClickActionId: String? = nil
+    var activeShakeActionId: String? = nil
+    var activeTypingBurstActionId: String? = nil
+    var activeCareActionId: String? = nil
+    var activeCareIntervalSeconds: TimeInterval = 1800
+    var activeEscapeDoneActionId: String? = nil
     var activeFloatIdle: Bool = false
+    var recentKeyTimes: [Date] = []
+    var pendingTypingBurst: Bool = false
+    var lastDragX: CGFloat = 0
+    var lastDragDir: Int = 0
+    var dragShakeCount: Int = 0
+    var lastCareTriggerTime: Date = Date()
 
     var quotes: [String] = []
     var escapeQuotes: [String] = []
@@ -378,7 +445,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         setupStatusBar()
         setupKeyboardMonitor()
         startLoop()
-        showBubble(activeGreeting, duration: 3.0)
+        playLaunchGreeting(duration: 3.0)
         // Silent background update check 3 seconds after launch
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
             self?.checkForUpdates(manual: false)
@@ -467,6 +534,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         setState(.typing)
         typingEndTime = Date().addingTimeInterval(0.7)
         actionEndTime = nil
+
+        // Track typing burst (30+ keystrokes within 8 seconds) for Easter-egg trigger
+        if activeTypingBurstActionId != nil {
+            let now = Date()
+            recentKeyTimes = recentKeyTimes.filter { now.timeIntervalSince($0) < 8.0 }
+            recentKeyTimes.append(now)
+            if recentKeyTimes.count >= 30 {
+                pendingTypingBurst = true
+                recentKeyTimes.removeAll()
+            }
+        }
         if wasSleeping && !activeWakeQuote.isEmpty {
             showBubble(activeWakeQuote, duration: 1.8)
         }
@@ -585,6 +663,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     extraActions.append(LoadedExtraAction(
                         id: ext.id ?? ext.prefix,
                         title: ext.title,
+                        triggerHint: ext.triggerHint,
                         frames: frames,
                         fps: ext.fps ?? 4.8,
                         duration: ext.duration ?? 4.0,
@@ -608,23 +687,38 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             activeMenuBarIconImage = iconImg
         }
         activeGreeting = cfg?.greeting ?? ""
+        activeTimeGreetings = cfg?.timeGreetings
         activeAction1Title = cfg?.action1Title ?? (basketballFrames.isEmpty ? "" : "✨ 专属动作 1")
+        activeAction1TriggerHint = cfg?.action1TriggerHint
         activeAction1Quote = cfg?.action1Quote ?? ""
         activeAction1Style = cfg?.action1Style ?? "normal"
+        activeAction1Weight = max(0, cfg?.action1RandomWeight ?? 5)
         activeAction2Title = cfg?.action2Title ?? (danceFrames.isEmpty ? "" : "✨ 专属动作 2")
+        activeAction2TriggerHint = cfg?.action2TriggerHint
         activeAction2Quote = cfg?.action2Quote ?? ""
         activeAction2Style = cfg?.action2Style ?? "normal"
+        activeAction2Weight = max(0, cfg?.action2RandomWeight ?? 5)
         activeDragQuotes = cfg?.dragQuotes ?? []
         activeSleepQuote = cfg?.sleepQuote ?? ""
         activeWakeQuote = cfg?.wakeQuote ?? ""
         activeAutoSleepSeconds = cfg?.autoSleepSeconds
+        activeGreetingActionId = cfg?.greetingActionId
+        activeDoubleClickActionId = cfg?.doubleClickActionId
         activeRapidClickActionId = cfg?.rapidClickActionId
+        activeShakeActionId = cfg?.shakeActionId
+        activeTypingBurstActionId = cfg?.typingBurstActionId
+        activeCareActionId = cfg?.careActionId
+        activeCareIntervalSeconds = max(60, (cfg?.careIntervalMinutes ?? 30.0) * 60.0)
+        activeEscapeDoneActionId = cfg?.escapeDoneActionId
         activeFloatIdle = cfg?.floatIdle ?? false
         quotes = cfg?.quotes ?? []
         escapeQuotes = cfg?.escapeQuotes ?? []
         crossScreenQuotes = cfg?.crossScreenQuotes ?? []
         lastActivityTime = Date()
+        lastCareTriggerTime = Date()
         recentClickTimes.removeAll()
+        recentKeyTimes.removeAll()
+        pendingTypingBurst = false
 
         // If currently playing a special action that the new skin doesn't have, reset to idle
         switch state {
@@ -694,6 +788,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 self.dragQuoteShown = false
                 self.dragStartMouse = NSEvent.mouseLocation
                 self.dragStartOrigin = self.window.frame.origin
+                self.lastDragX = self.dragStartMouse.x
+                self.lastDragDir = 0
+                self.dragShakeCount = 0
             case .leftMouseDragged:
                 if self.isDragging {
                     let cur = NSEvent.mouseLocation
@@ -706,6 +803,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                             self.showBubble(dq, duration: 2.2)
                         }
                     }
+                    let stepX = cur.x - self.lastDragX
+                    if abs(stepX) > 18 {
+                        let dir = stepX > 0 ? 1 : -1
+                        if self.lastDragDir != 0 && dir != self.lastDragDir {
+                            self.dragShakeCount += 1
+                        }
+                        self.lastDragDir = dir
+                        self.lastDragX = cur.x
+                    }
                     self.window.setFrameOrigin(NSPoint(x: self.dragStartOrigin.x + dx, y: self.dragStartOrigin.y + dy))
                 }
             case .leftMouseUp:
@@ -714,6 +820,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     self.lastActivityTime = Date()
                     if !self.movedDuringDrag {
                         self.handleLeftClick()
+                    } else if self.dragShakeCount >= 3, self.triggerActionById(self.activeShakeActionId, showQuote: true) {
+                        self.dragShakeCount = 0
                     } else if self.avoidText {
                         self.checkUnderSelfAndEscapeAsync()
                     }
@@ -734,30 +842,31 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.menu = buildMenu()
     }
 
-    private func buildMenu() -> NSMenu {
+    private func buildMenu(includeEasterEggs: Bool = true) -> NSMenu {
         let menu = NSMenu()
-        // Skin-specific special actions: ONLY shown if this skin provides those frames
-        var hasSpecialItems = false
-        if !basketballFrames.isEmpty && !activeAction1Title.isEmpty {
-            menu.addItem(withTitle: activeAction1Title, action: #selector(doBasketball), keyEquivalent: "")
-            hasSpecialItems = true
-        }
-        if !danceFrames.isEmpty && !activeAction2Title.isEmpty {
-            menu.addItem(withTitle: activeAction2Title, action: #selector(doDance), keyEquivalent: "")
-            hasSpecialItems = true
-        }
-        for (idx, extra) in extraActions.enumerated() {
-            let item = NSMenuItem(title: extra.title, action: #selector(doExtraAction(_:)), keyEquivalent: "")
-            item.tag = idx
-            menu.addItem(item)
-            hasSpecialItems = true
-        }
-        if !sleepFrames.isEmpty {
-            menu.addItem(withTitle: "💤 摸鱼打盹", action: #selector(doSleep), keyEquivalent: "")
-            hasSpecialItems = true
-        }
-        if hasSpecialItems {
-            menu.addItem(NSMenuItem.separator())
+        // Easter-egg actions live ONLY in a collapsed submenu in the macOS menu bar (kept out of right-click menu!)
+        if includeEasterEggs {
+            let eggMenu = NSMenu()
+            if !basketballFrames.isEmpty && !activeAction1Title.isEmpty {
+                eggMenu.addItem(withTitle: activeAction1Title, action: #selector(doBasketball), keyEquivalent: "")
+            }
+            if !danceFrames.isEmpty && !activeAction2Title.isEmpty {
+                eggMenu.addItem(withTitle: activeAction2Title, action: #selector(doDance), keyEquivalent: "")
+            }
+            for (idx, extra) in extraActions.enumerated() {
+                let item = NSMenuItem(title: extra.title, action: #selector(doExtraAction(_:)), keyEquivalent: "")
+                item.tag = idx
+                eggMenu.addItem(item)
+            }
+            if !sleepFrames.isEmpty {
+                eggMenu.addItem(withTitle: "💤 摸鱼打盹", action: #selector(doSleep), keyEquivalent: "")
+            }
+            if !eggMenu.items.isEmpty {
+                let eggItem = NSMenuItem(title: "🎁 彩蛋动作", action: nil, keyEquivalent: "")
+                eggItem.submenu = eggMenu
+                menu.addItem(eggItem)
+                menu.addItem(NSMenuItem.separator())
+            }
         }
 
         let walkTitle = autoWalk ? "🚶 自动溜达：开" : "🧍 自动溜达：关（原地待机）"
@@ -799,8 +908,40 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showContextMenu(with event: NSEvent) {
-        statusItem.menu = buildMenu()
-        NSMenu.popUpContextMenu(buildMenu(), with: event, for: petView)
+        statusItem.menu = buildMenu(includeEasterEggs: true)
+        NSMenu.popUpContextMenu(buildMenu(includeEasterEggs: false), with: event, for: petView)
+    }
+
+    @discardableResult
+    private func triggerActionById(_ id: String?, showQuote: Bool = true) -> Bool {
+        guard let id = id, !id.isEmpty else { return false }
+        if id == "action1", !basketballFrames.isEmpty {
+            lastActivityTime = Date()
+            setState(.basketball)
+            actionEndTime = Date().addingTimeInterval(3.8)
+            if showQuote && !activeAction1Quote.isEmpty {
+                showBubble(activeAction1Quote, duration: 2.8)
+            }
+            return true
+        }
+        if id == "action2", !danceFrames.isEmpty {
+            lastActivityTime = Date()
+            setState(.dance)
+            actionEndTime = Date().addingTimeInterval(3.8)
+            if showQuote && !activeAction2Quote.isEmpty {
+                showBubble(activeAction2Quote, duration: 2.8)
+            }
+            return true
+        }
+        if id == "sleep", !sleepFrames.isEmpty {
+            doSleep()
+            return true
+        }
+        if let idx = extraActions.firstIndex(where: { $0.id == id }) {
+            triggerExtraAction(at: idx, showActionQuote: showQuote)
+            return true
+        }
+        return false
     }
 
     @objc func doBasketball() {
@@ -830,6 +971,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let extra = extraActions[index]
         lastActivityTime = Date()
         setState(.extraAction(index))
+        if extra.style == "once" {
+            stateStartTick = tick
+        }
         actionEndTime = Date().addingTimeInterval(extra.duration)
         if showActionQuote {
             if let q = extra.quotes.randomElement(), !q.isEmpty {
@@ -849,12 +993,35 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func resolvedGreeting() -> String {
+        if let tg = activeTimeGreetings {
+            let hour = Calendar.current.component(.hour, from: Date())
+            let candidate: String?
+            switch hour {
+            case 5..<12: candidate = tg.morning
+            case 12..<18: candidate = tg.afternoon
+            case 18..<23: candidate = tg.evening
+            default: candidate = tg.night
+            }
+            if let c = candidate, !c.isEmpty { return c }
+        }
+        return activeGreeting
+    }
+
+    private func playLaunchGreeting(duration: TimeInterval) {
+        let greet = resolvedGreeting()
+        _ = triggerActionById(activeGreetingActionId, showQuote: greet.isEmpty)
+        if !greet.isEmpty {
+            showBubble(greet, duration: duration)
+        }
+    }
+
     @objc func selectSkin(_ sender: NSMenuItem) {
         guard let sid = sender.representedObject as? String else { return }
         loadAssets(skinID: sid)
         UserDefaults.standard.set(sid, forKey: "selectedSkinID")
-        statusItem.menu = buildMenu()
-        showBubble(activeGreeting, duration: 2.5)
+        statusItem.menu = buildMenu(includeEasterEggs: true)
+        playLaunchGreeting(duration: 2.5)
     }
 
     @objc func openUserSkinsFolder() {
@@ -1268,11 +1435,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         recentClickTimes = recentClickTimes.filter { now.timeIntervalSince($0) < 2.4 }
         recentClickTimes.append(now)
 
-        if let rapidId = activeRapidClickActionId,
-           recentClickTimes.count >= 4,
-           let idx = extraActions.firstIndex(where: { $0.id == rapidId }) {
+        if recentClickTimes.count >= 4, triggerActionById(activeRapidClickActionId, showQuote: true) {
             recentClickTimes.removeAll()
-            triggerExtraAction(at: idx, showActionQuote: true)
+            return
+        }
+        if recentClickTimes.count == 2,
+           now.timeIntervalSince(recentClickTimes[0]) < 0.45,
+           triggerActionById(activeDoubleClickActionId, showQuote: true) {
             return
         }
 
@@ -1281,8 +1450,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func triggerRandomAction() {
         var actions: [PetState] = []
-        if !basketballFrames.isEmpty { actions.append(.basketball) }
-        if !danceFrames.isEmpty { actions.append(.dance) }
+        if !basketballFrames.isEmpty && activeAction1Weight > 0 {
+            for _ in 0..<activeAction1Weight { actions.append(.basketball) }
+        }
+        if !danceFrames.isEmpty && activeAction2Weight > 0 {
+            for _ in 0..<activeAction2Weight { actions.append(.dance) }
+        }
         for (idx, extra) in extraActions.enumerated() where extra.randomWeight > 0 {
             for _ in 0..<extra.randomWeight {
                 actions.append(.extraAction(idx))
@@ -1310,6 +1483,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
         petView.faceLeft = false
         switch style {
+        case "once":
+            let elapsed = max(0, tick - stateStartTick)
+            let idx = min(Int(elapsed * fps), frames.count - 1)
+            petView.currentImage = frames[idx]
+            petView.bobOffset = 0
+            petView.tiltAngle = 0
         case "evil":
             let elapsed = tick - stateStartTick
             let idx: Int
@@ -1368,8 +1547,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if let tEnd = typingEndTime, now > tEnd {
             typingEndTime = nil
             if state == .typing {
-                setState(.idle)
-                nextIdleWalkSwitch = now.addingTimeInterval(Double.random(in: 15...25))
+                if pendingTypingBurst {
+                    pendingTypingBurst = false
+                    if !triggerActionById(activeTypingBurstActionId, showQuote: true) {
+                        setState(.idle)
+                    }
+                    nextIdleWalkSwitch = now.addingTimeInterval(Double.random(in: 15...25))
+                } else {
+                    setState(.idle)
+                    nextIdleWalkSwitch = now.addingTimeInterval(Double.random(in: 15...25))
+                }
             }
         }
 
@@ -1394,39 +1581,57 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         if actionEndTime == nil && typingEndTime == nil && autoWalk && !isDragging && state != .sleep && now > nextIdleWalkSwitch {
             if state == .idle {
-                var choices: [PetState] = []
-                if !walkFrames.isEmpty { choices.append(.walk); choices.append(.walk) }
-                if !basketballFrames.isEmpty { choices.append(.basketball) }
-                if !danceFrames.isEmpty { choices.append(.dance) }
-                for (idx, extra) in extraActions.enumerated() where extra.randomWeight > 0 {
-                    for _ in 0..<extra.randomWeight {
-                        choices.append(.extraAction(idx))
+                let roll = Double.random(in: 0..<1)
+                if roll < 0.90 && !walkFrames.isEmpty {
+                    setState(.walk)
+                    if Bool.random() { direction *= -1 }
+                    nextIdleWalkSwitch = now.addingTimeInterval(Double.random(in: 3.0...5.0))
+                } else {
+                    var specials: [PetState] = []
+                    if !basketballFrames.isEmpty && activeAction1Weight > 0 {
+                        for _ in 0..<activeAction1Weight { specials.append(.basketball) }
                     }
-                }
-                if let next = choices.randomElement() {
-                    switch next {
-                    case .walk:
-                        setState(.walk)
-                        if Bool.random() { direction *= -1 }
-                        nextIdleWalkSwitch = now.addingTimeInterval(Double.random(in: 3.0...5.0))
-                    case .extraAction(let idx):
-                        let showQuote = Double.random(in: 0..<1) < 0.55
-                        triggerExtraAction(at: idx, showActionQuote: showQuote)
-                    default:
-                        setState(next)
-                        actionEndTime = now.addingTimeInterval(Double.random(in: 3.0...4.0))
-                        if Double.random(in: 0..<1) < 0.5, let q = quotes.randomElement(), !q.isEmpty {
-                            showBubble(q, duration: 2.6)
+                    if !danceFrames.isEmpty && activeAction2Weight > 0 {
+                        for _ in 0..<activeAction2Weight { specials.append(.dance) }
+                    }
+                    for (idx, extra) in extraActions.enumerated() where extra.randomWeight > 0 {
+                        for _ in 0..<extra.randomWeight {
+                            specials.append(.extraAction(idx))
                         }
                     }
+                    if let next = specials.randomElement() {
+                        switch next {
+                        case .extraAction(let idx):
+                            let showQuote = Double.random(in: 0..<1) < 0.45
+                            triggerExtraAction(at: idx, showActionQuote: showQuote)
+                        default:
+                            setState(next)
+                            actionEndTime = now.addingTimeInterval(Double.random(in: 3.0...4.0))
+                            if Double.random(in: 0..<1) < 0.45, let q = quotes.randomElement(), !q.isEmpty {
+                                showBubble(q, duration: 2.6)
+                            }
+                        }
+                    }
+                    nextIdleWalkSwitch = now.addingTimeInterval(Double.random(in: 35.0...60.0))
                 }
             } else if state == .walk && !isEscapingText {
                 setState(.idle)
-                nextIdleWalkSwitch = now.addingTimeInterval(Double.random(in: 15.0...25.0))
+                nextIdleWalkSwitch = now.addingTimeInterval(Double.random(in: 35.0...60.0))
             }
         }
 
-        petView.mouseScreenPos = NSEvent.mouseLocation
+        let mouse = NSEvent.mouseLocation
+        petView.mouseScreenPos = mouse
+        // Transparent click-through: only capture mouse events when cursor is over the pet's tight body rect
+        let hitW = petSize * 0.66
+        let hitH = petSize * 0.76
+        let hitRect = NSRect(
+            x: window.frame.midX - hitW / 2,
+            y: window.frame.minY + 8,
+            width: hitW,
+            height: hitH
+        )
+        window.ignoresMouseEvents = !isDragging && !hitRect.contains(mouse)
         petView.trackEyes = false
         petView.isTyping = false
         petView.shakeOffsetX = 0
@@ -1471,6 +1676,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 petView.bobOffset = 0
                 petView.tiltAngle = 0
+            }
+
+            // Periodic care Easter egg (e.g. every 30 min of active use)
+            if let careId = activeCareActionId,
+               actionEndTime == nil && typingEndTime == nil && !isDragging,
+               Date().timeIntervalSince(lastCareTriggerTime) >= activeCareIntervalSeconds {
+                lastCareTriggerTime = Date()
+                _ = triggerActionById(careId, showQuote: true)
             }
 
             // Periodically check if screen content scrolled/changed under the pet
@@ -1524,11 +1737,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     } else {
                         isEscapingText = false
                         escapeTarget = nil
-                        setState(.idle)
-                        petView.currentImage = idleEyesImg ?? idleFrames.first
-                        petView.bobOffset = 0
-                        petView.faceLeft = false
                         nextIdleWalkSwitch = now.addingTimeInterval(Double.random(in: 15.0...25.0))
+                        if Double.random(in: 0..<1) < 0.30, triggerActionById(activeEscapeDoneActionId, showQuote: true) {
+                            // Trigger post-escape Easter egg
+                        } else {
+                            setState(.idle)
+                            petView.currentImage = idleEyesImg ?? idleFrames.first
+                            petView.bobOffset = 0
+                            petView.faceLeft = false
+                        }
                     }
                 } else {
                     let speed: CGFloat = 2.6
@@ -1672,9 +1889,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             } catch {
                 DispatchQueue.main.async {
                     self.screenCaptureFailed = true
-                    self.avoidText = false
-                    UserDefaults.standard.set(false, forKey: "avoidTextEnabled")
-                    self.statusItem.menu = self.buildMenu()
                 }
                 self.logDebug("SCShareableContent failed, pausing screen capture: \(error.localizedDescription)")
                 return
@@ -1816,9 +2030,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             } catch {
                 DispatchQueue.main.async {
                     self.screenCaptureFailed = true
-                    self.avoidText = false
-                    UserDefaults.standard.set(false, forKey: "avoidTextEnabled")
-                    self.statusItem.menu = self.buildMenu()
                 }
                 self.logDebug("SCShareableContent failed, pausing screen capture: \(error.localizedDescription)")
                 return

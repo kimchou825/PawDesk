@@ -33,8 +33,8 @@ All sprite frames must be **256×256 transparent-background RGBA PNGs**, bottom-
 | **Walk (Horizontal)** | Optional | `walk_0.png` .. `walk_3.png` | **Artwork should face LEFT** (the renderer mirrors it horizontally when walking right). If omitted, skin stays stationary unless dragged. |
 | **Walk (Up / Down)** | Optional | `move_up_0.png` .. `move_up_3.png`, `move_down_0.png` .. `move_down_3.png` | Used during 2D vertical movement (text avoidance & cross-screen). Falls back to `idle_0.png` if omitted. |
 | **Typing Sync** | Optional | `type_0.png`, `type_1.png` | Alternated 1:1 on global keystrokes (e.g., left paw / right paw tapping a mini keyboard). If omitted, the app renders a built-in mini keyboard overlay on top of idle. |
-| **Special Action 1** | Optional | `<action1Prefix>_0.png` .. `_3.png` (default `bball_0..3.png` or `action1_0..3.png`) | **Skin-specific!** Only shown in the right-click menu and random triggers if these PNGs exist in this skin's folder. |
-| **Special Action 2** | Optional | `<action2Prefix>_0.png` .. `_3.png` (default `dance_0..3.png` or `action2_0..3.png`) | **Skin-specific!** Only shown in the right-click menu, random triggers, and drag animation if these PNGs exist in this skin's folder. |
+| **Special Action 1** | Optional | `<action1Prefix>_0.png` .. `_3.png` (default `bball_0..3.png` or `action1_0..3.png`) | **Skin-specific!** Only shown in the top status bar's `🎁 彩蛋动作` submenu and weighted random triggers if these PNGs exist in this skin's folder. |
+| **Special Action 2** | Optional | `<action2Prefix>_0.png` .. `_3.png` (default `dance_0..3.png` or `action2_0..3.png`) | **Skin-specific!** Only shown in the top status bar's `🎁 彩蛋动作` submenu, weighted random triggers, and drag fallback if these PNGs exist in this skin's folder. |
 | **Menu Bar Icon** | Optional | Any PNG referenced by `menuBarIconImage` (e.g. `menubar_icon.png`) | Recommended 36×36 RGBA PNG (displayed at 18×18 pt in the macOS menu bar). |
 
 > **Strict Skin Isolation**: Never assume frames or quotes from another skin (such as `kunkun`) will be inherited. If a skin does not include Action 1, Action 2, or quotes, those menu items / animations / bubbles are automatically omitted.
@@ -83,10 +83,11 @@ Place an optional `skin.json` inside `<skin-id>/skin.json`. Every field is optio
 - `name`: Display name shown in the `🎨 切换皮肤` submenu. Defaults to folder name.
 - `menuBarIcon`: Emoji or short text shown in the macOS top menu bar (default `"🐾"`).
 - `menuBarIconImage`: Optional PNG filename inside the skin folder. Takes precedence over `menuBarIcon` when present and valid.
-- `greeting`: Speech bubble shown on startup or immediately after switching to this skin. Leave empty `""` or omit for no greeting bubble.
-- `action1Title` / `action1Prefix` / `action1Quote`: Menu title, PNG filename prefix (`<prefix>_0.png`..`_3.png`), and speech bubble for Special Action 1. Only appears if matching PNGs exist.
-- `action2Title` / `action2Prefix` / `action2Quote`: Same for Special Action 2.
-- `quotes`: Random speech bubbles on left-click (100%) and autonomous special actions (50%). Keep each quote ≤ 12 Chinese characters so it fits cleanly in the bubble.
+- `greeting`: Fallback speech bubble shown on startup or immediately after switching to this skin. Leave empty `""` or omit for no greeting bubble.
+- `timeGreetings` *(optional, recommended)*: Time-of-day greeting object `{ "morning": "...", "afternoon": "...", "evening": "...", "night": "..." }` (`05–11`, `12–17`, `18–22`, `23–04`). Overrides `greeting` when matched so morning/night greetings never feel out of place.
+- `action1Title` / `action1Prefix` / `action1Quote` / `action1Style` / `action1RandomWeight`: Title, PNG prefix (`<prefix>_0..3.png`), speech bubble, motion style (`"normal"` | `"evil"` | `"float"` | `"shock"` | `"calm"`), and rarity weight (default `5`; higher = more common, `1` = rare SSR, `0` = situational-only) for Special Action 1.
+- `action2Title` / `action2Prefix` / `action2Quote` / `action2Style` / `action2RandomWeight`: Same for Special Action 2.
+- `quotes`: Random speech bubbles on left-click and autonomous actions. Keep each quote concise (ideally ≤ 14–16 Chinese characters) and **time-neutral** (never put "早安/晚安" in `quotes`).
 - `escapeQuotes`: Random speech bubbles when escaping text (35% probability).
 - `crossScreenQuotes`: Random speech bubbles when following/summoned across screens (35% / 50% probability).
 - `eyes`: Eye-tracking calibration on the **256×256** `idle_0_eyes.png` canvas (top-left origin, standard image pixel coordinates):
@@ -94,11 +95,17 @@ Place an optional `skin.json` inside `<skin-id>/skin.json`. Every field is optio
   - `right`: `[centerX, centerY, maxHorizontalTravel, maxVerticalTravel]`
   - `pupilSize`: `[width, height]`
   - `leftClip` / `rightClip` *(optional)*: `[x, y, width, height]` clip rects on the 256×256 canvas to keep pupils strictly inside flat-topped or half-lidded eyes.
-- `extraActions` *(optional)*: Array of additional skin-specific actions beyond `action1`/`action2`. Each object supports `id`, `title`, `prefix`, `frameCount` (default `4`), `fps` (default `4.8`), `duration` (default `4.0`), `quotes`, `style` (`"normal"` | `"evil"` | `"float"` | `"shock"` | `"calm"`), and `randomWeight` (default `1`; `0` for menu / rapid-click only).
-- `action1Style` / `action2Style` *(optional)*: Animation motion style for Action 1 / Action 2 (`"normal"` | `"evil"` | `"float"` | `"shock"` | `"calm"`).
+- `extraActions` *(optional)*: Array of additional skin-specific Easter-egg actions beyond `action1`/`action2`. Each object supports `id`, `title`, `prefix`, `frameCount` (default `4`), `fps` (default `4.8`), `duration` (default `4.0`), `quotes`, `style` (`"normal"` | `"evil"` | `"float"` | `"shock"` | `"calm"`), and `randomWeight` (default `1`; use `5`/`4` for R common, `2` for SR rare, `1` for SSR ultra-rare, `0` for situational-only).
+- **Situational Easter-Egg Triggers** *(optional — pass `"action1"`, `"action2"`, or an `extraActions[].id`)*:
+  - `greetingActionId`: Triggered on launch / skin switch (pairs with `timeGreetings` / `greeting`).
+  - `doubleClickActionId`: Triggered on quick double-click (`< 0.45s`).
+  - `rapidClickActionId`: Triggered on 4+ rapid clicks (`< 2.4s`).
+  - `shakeActionId`: Triggered after vigorously shaking the pet while dragging (3+ horizontal reversals).
+  - `typingBurstActionId`: Triggered on pause after 30+ keystrokes within 8 seconds.
+  - `careActionId` / `careIntervalMinutes`: Triggered periodically every N minutes of continuous use (default `30`).
+  - `escapeDoneActionId`: 30% chance to trigger right after finishing text avoidance.
 - `dragPrefix` / `dragQuotes` *(optional)*: Dedicated drag animation frames (`<prefix>_0..N.png`) and drag speech bubbles (falls back to Action 2 when omitted).
-- `sleepPrefix` / `sleepQuote` / `wakeQuote` / `autoSleepSeconds` *(optional)*: Idle sleep animation frames, menu trigger, and automatic sleep after N seconds of inactivity.
-- `rapidClickActionId` *(optional)*: Action `id` from `extraActions` triggered when the user clicks the pet 4 times within 2.4 seconds.
+- `sleepPrefix` / `sleepQuote` / `wakeQuote` / `autoSleepSeconds` *(optional)*: Idle sleep animation frames, status-bar trigger, wake-up quote, and automatic sleep after N seconds of inactivity.
 - `floatIdle` *(optional)*: Enables gentle floating hover motion during idle and walk (ideal for ghosts/spirits/flying pets).
 
 ---
@@ -120,8 +127,17 @@ Place an optional `skin.json` inside `<skin-id>/skin.json`. Every field is optio
 3. **Calibrate eye tracking (optional)**:
    - Detect the two white eyeball regions and interior dark pupils in `idle_0.png`.
    - Paint over the pupils (+ 2px anti-aliased fringe) with the sampled eyeball color to produce `idle_0_eyes.png`.
-   - Record the detected eye centers, safe travel radii, and pupil size in `skin.json` under `"eyes"`.
-4. **Write `skin.json`** with the skin's custom `name`, `menuBarIcon` (or `menuBarIconImage`), `action1*` / `action2*`, and character-fitting `quotes`.
-5. **Install & Hot-Reload**:
-   - Copy the skin folder to `~/Library/Application Support/PawDesk/skins/<skin-id>/`.
+   - Record the detected eye centers, safe travel radii, pupil size, and optional `leftClip`/`rightClip` in `skin.json` under `"eyes"`.
+4. **Design Easter-Egg Triggers & Rarity Weights**:
+   - Autonomous random activity is 90% leisurely walking and 10% weighted Easter-egg actions.
+   - Assign distinct `randomWeight` tiers (e.g., `R` = `4–5`, `SR` = `2`, `SSR` = `1`, situational-only = `0`) and bind meaningful situational triggers (`greetingActionId`, `doubleClickActionId`, `rapidClickActionId`, `shakeActionId`, `typingBurstActionId`, `careActionId`, `escapeDoneActionId`) so Easter eggs feel rewarding to discover.
+5. **Write `skin.json` & Run a Persona / Dialogue Check**:
+   - **Time-awareness**: Never put time-of-day phrases (like "早安" / "不错的早晨" / "晚安") in static `quotes`, `action1Quote`, or `action2Quote`. Use `timeGreetings` (`morning` / `afternoon` / `evening` / `night`) for time-specific greetings so they stay natural at any hour.
+   - **Bubble fit (length check)**: Keep every quote crisp and concise — **≤ 14 Chinese characters** recommended so it fits cleanly on a single line inside the speech bubble (although the bubble supports automatic 2-line wrapping as a safety net, single-line punchy dialogue looks sharpest).
+   - **Persona fidelity**: Audit **every** quote field (`timeGreetings`, `greeting`, `action1Quote`, `action2Quote`, `quotes`, `escapeQuotes`, `crossScreenQuotes`, `dragQuotes`, `sleepQuote`, `wakeQuote`, `extraActions[].quotes`) against the character's canonical tone, catchphrases, and personality — avoid generic cute-pet clichés (e.g., "呼…呼…（摸鱼中）", "唔！谁在敲键盘？", "去哪都跟着你，伙伴") when they don't fit the character.
+   - Present a quick dialogue audit to the user if adapting an existing IP/character so they can verify tone before finalizing.
+6. **Write the Skin's `README.md`**:
+   - Place a `README.md` inside the skin folder documenting the skin's features, **all Easter-egg actions, their situational trigger conditions, and their rarity tiers (`R` / `SR` / `SSR` / `情境限定`)** — keep trigger spoilers in the skin README rather than in the app's status bar menu.
+7. **Install & Hot-Reload**:
+   - Copy the skin folder to `~/Library/Application Support/PawDesk/skins/<skin-id>/` (or `assets/skins/<skin-id>/` and `PawDesk.app/Contents/Resources/assets/skins/<skin-id>/` for bundled skins).
    - Tell the user to right-click the pet → **`🎨 切换皮肤 → 🔄 重新扫描皮肤`** and select the new skin!
