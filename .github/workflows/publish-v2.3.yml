@@ -1,0 +1,53 @@
+name: Publish PawDesk v2.3
+on:
+  push:
+    branches: [release/publish-v2.3]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Publish the signed app from v2.3
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q tagged
+          git -C tagged fetch --depth=1 "https://github.com/$GH_REPO.git" refs/tags/v2.3
+          mkdir package
+          git -C tagged archive FETCH_HEAD PawDesk.app | tar -x -C package
+          app=package/PawDesk.app
+          plist="$app/Contents/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")" = 2.3
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")" = 2.3
+          codesign --display "$app"
+          for skin in kunkun dimple; do
+            for action in break focus; do
+              for frame in 0 1 2 3; do
+                test -s "$app/Contents/Resources/assets/skins/$skin/remind_${action}_${frame}.png"
+              done
+            done
+          done
+          ditto -c -k --sequesterRsrc --keepParent "$app" PawDesk-v2.3.zip
+          unzip -tq PawDesk-v2.3.zip
+          cat > release-notes.md <<'NOTES'
+          专注结束和喝水时间到时，PawDesk 会在鼠标所在的屏幕播放当前皮肤的全屏动画。
+
+          ### ✨ 计时提醒
+
+          - **专注庆祝**：坤坤伸懒腰后转篮球，小酒窝伸懒腰后头顶冒出神树嫩芽，接着招手。
+          - **喝水提醒**：水波和气泡浮过屏幕，坤坤举起水瓶，小酒窝把水杯递到眼前。
+          - **稍后提醒**：可在全屏提示中点 `喝好了` 或 `知道了`，也可选 `5 分钟后再提醒`。
+          - **定期重复**：在 `计时提醒 → 设置时长与循环…` 中，可分别设置专注和喝水计时到点后自动开始下一轮。
+
+          ### 🎁 桌面体验
+
+          - **跨屏跟随**：桌宠跨过两块屏幕的边界时，身体可同时显示在两边，移动更连贯。
+          - **Dock 上方显示**：桌宠可显示在 Dock 上方，靠近屏幕底边时依然可见。
+          - **斜向文字避让**：图表斜向标签可尝试按 ±45° 旋转后重新识别，让桌宠避开更多文字。
+          NOTES
+          gh release create v2.3 PawDesk-v2.3.zip --verify-tag --latest --title 'PawDesk v2.3 · 全屏专注与喝水提醒' --notes-file release-notes.md
