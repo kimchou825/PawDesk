@@ -19,6 +19,7 @@
   "action1Prefix": "greet",
   "action1Quote": "笑一个嘛，笑出来就会幸福哦！",
   "action1Style": "normal",
+  "action1PingPong": true,
   "action1RandomWeight": 5,
   "action2Title": "😈 恶灵黑化颜艺",
   "action2Prefix": "evil",
@@ -49,11 +50,11 @@
     "这点距离，上级恶灵小菜一碟"
   ],
   "eyes": {
-    "left": [99.5, 134.2, 8.5, 2.6],
-    "right": [158.5, 133.7, 8.5, 2.5],
+    "left": [100.0, 133.2, 8.2, 2.5],
+    "right": [157.0, 132.2, 8.2, 2.5],
     "pupilSize": [5.2, 5.2],
-    "leftClip": [87.0, 129.0, 25.0, 10.0],
-    "rightClip": [146.0, 128.8, 25.0, 9.4]
+    "leftClip": [88.0, 128.2, 24.0, 9.8],
+    "rightClip": [145.0, 127.2, 24.0, 9.8]
   },
   "extraActions": [
     {
@@ -65,6 +66,7 @@
       "fps": 4.8,
       "duration": 4.5,
       "style": "float",
+      "pingPong": true,
       "randomWeight": 1,
       "quotes": [
         "我已经成为真正的神了 ✨",
@@ -127,6 +129,43 @@
     "幹！！！",
     "轻点拽！灵体要散架了！",
     "放开本大爷的头顶啊！！"
+  ],
+  "shakeQuotes": [
+    "别摇了！！头晕吐灵气了！",
+    "住手！上级恶灵也要晕车啊！",
+    "再摇我真要翻脸了喂！！"
+  ],
+  "petQuotes": [
+    "喂，别把本大爷当猫撸啊！",
+    "哼…手法还算凑合吧",
+    "切，也就勉强让你摸两下"
+  ],
+  "startleQuotes": [
+    "哇啊！鼠标甩这么快干嘛！",
+    "差点撞散本大爷的灵体！",
+    "喂！看路啊你这家伙！"
+  ],
+  "peekQuotes": [
+    "啧，被你发现我在摸鱼了",
+    "哼，本大爷只是在暗中视察",
+    "看什么看，继续干你的活！"
+  ],
+  "skits": [
+    [
+      { "action": "action2", "duration": 2.8, "quote": "嘿嘿嘿，成神计划大成功…" },
+      { "action": "god", "duration": 3.2, "quote": "膜拜吧！神树黄金小酒窝！" },
+      { "action": "doodle", "duration": 2.6, "quote": "……算了，还是先躺平吧" }
+    ],
+    [
+      { "action": "action1", "duration": 2.6, "quote": "喂，笑一个就会幸福哦！" },
+      { "action": "action2", "duration": 2.6, "quote": "趁现在加入笑教当信徒吧！" },
+      { "action": "doodle", "duration": 2.5, "quote": "切，居然完全无视本大爷" }
+    ],
+    [
+      { "action": "action2", "duration": 2.5, "quote": "嘿嘿嘿…今天干票大的！" },
+      { "action": "shock", "duration": 2.0, "quote": "糟了！差点被灵幻撒盐！！" },
+      { "action": "doodle", "duration": 2.4, "quote": "咳咳，刚才什么都没发生" }
+    ]
   ],
   "sleepPrefix": "sleep",
   "sleepQuote": "呼…别吵，本大爷在攒灵力…",
