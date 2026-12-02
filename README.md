@@ -81,7 +81,7 @@ open PawDesk.app
 
 ### 2. 智能避让文字（屏幕录制）
 在「系统设置 → 隐私与安全性 → 录屏与系统录音」中添加并启用 `PawDesk.app`，重启生效。
-- 程序通过 `ScreenCaptureKit` + **Apple Vision（`VNRecognizeTextRequest`，中英文高精度 OCR）**在本机内存中识别真实文字区域（排除桌宠自身，忽略壁纸与纯图片，不落盘、不上传）；
+- 程序通过 `ScreenCaptureKit` + **Apple Vision**（`VNRecognizeTextRequest`，中英文高精度 OCR）在本机内存中识别真实文字区域（排除桌宠自身，忽略壁纸与纯图片，不落盘、不上传）；
 - 待机时每 1.5 秒及拖动松手后自动检查脚下是否压字，若压字则 2D 扫描周围寻找最近空白区并平滑走过去；
 - 开关状态会自动持久化；未授权或截屏失败时仅在本次运行暂停检测并保留设置，不会循环弹窗打扰。
 
