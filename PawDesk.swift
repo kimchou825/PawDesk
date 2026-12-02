@@ -45,6 +45,7 @@ struct SkinTimeGreetings: Codable {
 
 struct SkinReminderConfig: Codable {
     var prefix: String
+    var focusPrefix: String?
     var focusQuote: String
     var waterQuote: String
 }
@@ -65,10 +66,10 @@ private enum ReminderKind: Int, CaseIterable {
     var isRepeating: Bool {
         UserDefaults.standard.bool(forKey: repeatKey)
     }
-    var name: String { self == .focus ? "专注" : "喝水 / 久坐" }
+    var name: String { self == .focus ? "专注" : "喝水" }
     var symbol: String { self == .focus ? "timer" : "drop" }
     var fallbackQuote: String {
-        self == .focus ? "专注结束，站起来活动一下！" : "该喝水啦，起来活动一下！"
+        self == .focus ? "专注结束，站起来活动一下！" : "该喝水啦，先喝口水吧！"
     }
 }
 
@@ -378,6 +379,132 @@ class PetView: NSView {
     }
 }
 
+class ReminderOverlayView: NSView {
+    let isWater: Bool
+    let frames: [NSImage]
+    var startTime: Date = Date()
+    private struct Particle {
+        var x: CGFloat      // normalized 0..1
+        var y: CGFloat      // normalized 0..1
+        var radius: CGFloat
+        var speed: CGFloat
+        var phase: CGFloat
+        var alpha: CGFloat
+    }
+    private var particles: [Particle] = []
+
+    init(frame: NSRect, isWater: Bool, frames: [NSImage]) {
+        self.isWater = isWater
+        self.frames = frames
+        super.init(frame: frame)
+        for _ in 0..<28 {
+            particles.append(Particle(
+                x: CGFloat.random(in: 0.04...0.96),
+                y: CGFloat.random(in: 0.0...1.0),
+                radius: CGFloat.random(in: 5...18),
+                speed: CGFloat.random(in: 0.04...0.11),
+                phase: CGFloat.random(in: 0...(2 * .pi)),
+                alpha: CGFloat.random(in: 0.18...0.52)
+            ))
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let elapsed = CGFloat(max(0, Date().timeIntervalSince(startTime)))
+        let w = bounds.width
+        let h = bounds.height
+
+        // 1. Soft full-screen translucent backdrop
+        let bgColor = isWater
+            ? NSColor(calibratedRed: 0.04, green: 0.10, blue: 0.18, alpha: 0.48)
+            : NSColor(calibratedRed: 0.08, green: 0.07, blue: 0.16, alpha: 0.48)
+        bgColor.setFill()
+        bounds.fill()
+
+        // 2. Full-screen animated waves (for water) or soft radiant glow (for focus)
+        if isWater {
+            let rise = min(1.0, elapsed / 0.65)
+            let baseH1 = h * 0.20 * rise
+            let baseH2 = h * 0.14 * rise
+            drawWave(baseY: baseH1, amp: 18, freq: 2.2, phase: elapsed * 2.1,
+                     color: NSColor(calibratedRed: 0.20, green: 0.66, blue: 0.98, alpha: 0.24))
+            drawWave(baseY: baseH2, amp: 14, freq: 3.1, phase: -elapsed * 2.8 + 1.2,
+                     color: NSColor(calibratedRed: 0.38, green: 0.82, blue: 1.0, alpha: 0.30))
+        } else {
+            let glowR = min(w, h) * 0.42
+            let center = NSPoint(x: w / 2, y: h * 0.56)
+            if let grad = NSGradient(colors: [
+                NSColor(calibratedRed: 1.0, green: 0.82, blue: 0.35, alpha: 0.28),
+                NSColor(calibratedRed: 1.0, green: 0.72, blue: 0.25, alpha: 0.0)
+            ]) {
+                grad.draw(fromCenter: center, radius: 10, toCenter: center, radius: glowR, options: [])
+            }
+        }
+
+        // 3. Rising bubbles / sparkles across full screen
+        for p in particles {
+            let ny = (p.y + elapsed * p.speed).truncatingRemainder(dividingBy: 1.08) - 0.04
+            let nx = p.x + sin(elapsed * 1.8 + p.phase) * 0.015
+            let cx = nx * w
+            let cy = ny * h
+            let r = p.radius
+            if isWater {
+                let rect = NSRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2)
+                NSColor(calibratedRed: 0.68, green: 0.91, blue: 1.0, alpha: p.alpha * 0.45).setFill()
+                NSBezierPath(ovalIn: rect).fill()
+                NSColor(calibratedRed: 0.88, green: 0.97, blue: 1.0, alpha: p.alpha).setStroke()
+                let ring = NSBezierPath(ovalIn: rect)
+                ring.lineWidth = 1.4
+                ring.stroke()
+                let hl = NSRect(x: cx - r * 0.45, y: cy + r * 0.15, width: r * 0.35, height: r * 0.35)
+                NSColor(calibratedWhite: 1.0, alpha: p.alpha * 1.1).setFill()
+                NSBezierPath(ovalIn: hl).fill()
+            } else {
+                let twinkle = 0.5 + 0.5 * sin(elapsed * 4.0 + p.phase)
+                let rect = NSRect(x: cx - r * 0.5, y: cy - r * 0.5, width: r, height: r)
+                NSColor(calibratedRed: 1.0, green: 0.90, blue: 0.48, alpha: p.alpha * twinkle).setFill()
+                NSBezierPath(ovalIn: rect).fill()
+            }
+        }
+
+        // 4. Center hero animated pet (crisp 340x340 with gentle entrance spring + floating bob)
+        if !frames.isEmpty {
+            let frameIdx = Int(elapsed * 4.2) % frames.count
+            let img = frames[frameIdx]
+            let spring = min(1.0, elapsed / 0.32)
+            let easeOut = 1.0 - pow(1.0 - spring, 3.0)
+            let baseSize = min(340, min(w, h) * 0.44)
+            let drawSize = baseSize * (0.72 + 0.28 * easeOut)
+            let bob = sin(elapsed * 3.4) * 8.0
+            let imgRect = NSRect(
+                x: (w - drawSize) / 2,
+                y: h * 0.46 - drawSize * 0.32 + bob,
+                width: drawSize,
+                height: drawSize
+            )
+            img.draw(in: imgRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+        }
+    }
+
+    private func drawWave(baseY: CGFloat, amp: CGFloat, freq: CGFloat, phase: CGFloat, color: NSColor) {
+        let path = NSBezierPath()
+        path.move(to: NSPoint(x: 0, y: 0))
+        let steps = 48
+        for i in 0...steps {
+            let t = CGFloat(i) / CGFloat(steps)
+            let x = t * bounds.width
+            let y = baseY + sin(t * .pi * 2.0 * freq + phase) * amp
+            path.line(to: NSPoint(x: x, y: y))
+        }
+        path.line(to: NSPoint(x: bounds.width, y: 0))
+        path.close()
+        color.setFill()
+        path.fill()
+    }
+}
+
 class PetWindow: NSWindow {
     override var canBecomeKey: Bool { true }
 }
@@ -401,12 +528,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var dragFrames: [NSImage] = []
     var sleepFrames: [NSImage] = []
     private var reminderFrames: [NSImage] = []
+    private var focusReminderFrames: [NSImage] = []
     private var reminderConfig: SkinReminderConfig?
     private var reminderDeadlines: [ReminderKind: Date] = [:]
     private var presentedReminder: (kind: ReminderKind, start: Date)?
     private let reminderDisplayDuration: TimeInterval = 8
-    private var reminderBannerPanel: NSPanel?
-    private var reminderBannerDismissWork: DispatchWorkItem?
+    var reminderBannerPanel: NSPanel?
+    private var reminderOverlayTimer: Timer?
+    private var reminderOverlayKind: ReminderKind?
 
     var state: PetState = .idle
     var stateStartTick: Double = 0
@@ -699,6 +828,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let cfg = activeSkin?.config
         reminderConfig = cfg?.reminders
         reminderFrames = reminderConfig.map { loadSeq($0.prefix, count: 4) } ?? []
+        focusReminderFrames = reminderConfig?.focusPrefix.map { loadSeq($0, count: 4) } ?? []
         let a1Prefix = cfg?.action1Prefix ?? "bball"
         let a2Prefix = cfg?.action2Prefix ?? "dance"
         var a1 = loadSeq(a1Prefix, count: 4)
@@ -1091,99 +1221,120 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         showBubble(kind == .focus ? "专注计时已取消。" : "喝水提醒已取消。", duration: 2)
     }
 
+    private func reminderFrames(for kind: ReminderKind) -> [NSImage] {
+        if kind == .focus && !focusReminderFrames.isEmpty {
+            return focusReminderFrames
+        }
+        return reminderFrames.isEmpty ? idleFrames : reminderFrames
+    }
+
     private func showReminderBanner(kind: ReminderKind, quote: String) {
         dismissReminderBanner()
+        reminderOverlayKind = kind
 
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? window.screen ?? NSScreen.main
-        let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-
-        let bannerW: CGFloat = 348
-        let bannerH: CGFloat = 68
-        let rect = NSRect(
-            x: vf.midX - bannerW / 2,
-            y: vf.maxY - bannerH - 18,
-            width: bannerW,
-            height: bannerH
-        )
+        let sf = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
         let panel = NSPanel(
-            contentRect: rect,
+            contentRect: sf,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        panel.hasShadow = false
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.hidesOnDeactivate = false
         panel.alphaValue = 0
 
-        let container = NSVisualEffectView(frame: NSRect(origin: .zero, size: rect.size))
-        container.material = .popover
-        container.blendingMode = .behindWindow
-        container.state = .active
-        container.wantsLayer = true
-        container.layer?.cornerRadius = 16
-        container.layer?.masksToBounds = true
-        container.layer?.borderWidth = 1
-        container.layer?.borderColor = NSColor.separatorColor.cgColor
+        let frames = reminderFrames(for: kind)
+        let overlay = ReminderOverlayView(frame: NSRect(origin: .zero, size: sf.size), isWater: kind == .water, frames: frames)
 
-        // Left: current pet avatar
-        let avatarView = NSImageView(frame: NSRect(x: 12, y: 12, width: 44, height: 44))
-        avatarView.imageScaling = .scaleProportionallyUpOrDown
-        avatarView.image = reminderFrames.first ?? idleFrames.first
-        container.addSubview(avatarView)
+        // Title & quote card positioned cleanly below the centered hero pet
+        let cardW: CGFloat = 420
+        let cardH: CGFloat = 136
+        let cardX = (sf.width - cardW) / 2
+        let cardY = max(48, sf.height * 0.46 - min(340, min(sf.width, sf.height) * 0.44) * 0.32 - cardH - 18)
 
-        // Middle: title + quote
-        let titleLabel = NSTextField(labelWithString: kind == .focus ? "⏱️ 专注时间到" : "💧 喝水 / 久坐提醒")
-        titleLabel.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
-        titleLabel.textColor = .labelColor
-        titleLabel.frame = NSRect(x: 64, y: 36, width: 196, height: 20)
-        container.addSubview(titleLabel)
+        let card = NSVisualEffectView(frame: NSRect(x: cardX, y: cardY, width: cardW, height: cardH))
+        card.material = .hudWindow
+        card.blendingMode = .withinWindow
+        card.state = .active
+        card.wantsLayer = true
+        card.layer?.cornerRadius = 20
+        card.layer?.masksToBounds = true
+        card.layer?.borderWidth = 1.2
+        card.layer?.borderColor = NSColor(calibratedWhite: 1.0, alpha: 0.28).cgColor
+
+        let titleLabel = NSTextField(labelWithString: kind == .water ? "💧 该喝水啦！" : "⏱️ 专注时间到！")
+        titleLabel.alignment = .center
+        titleLabel.font = NSFont.systemFont(ofSize: 22, weight: .bold)
+        titleLabel.textColor = .white
+        titleLabel.frame = NSRect(x: 16, y: 88, width: cardW - 32, height: 30)
+        card.addSubview(titleLabel)
 
         let quoteLabel = NSTextField(labelWithString: quote)
-        quoteLabel.font = NSFont.systemFont(ofSize: 12, weight: .regular)
-        quoteLabel.textColor = .secondaryLabelColor
+        quoteLabel.alignment = .center
+        quoteLabel.font = NSFont.systemFont(ofSize: 14.5, weight: .medium)
+        quoteLabel.textColor = NSColor(calibratedWhite: 1.0, alpha: 0.88)
         quoteLabel.lineBreakMode = .byTruncatingTail
-        quoteLabel.frame = NSRect(x: 64, y: 14, width: 196, height: 18)
-        container.addSubview(quoteLabel)
+        quoteLabel.frame = NSRect(x: 18, y: 60, width: cardW - 36, height: 22)
+        card.addSubview(quoteLabel)
 
-        // Right: dismiss button
-        let dismissBtn = NSButton(title: "知道了", target: self, action: #selector(dismissReminderBanner))
-        dismissBtn.bezelStyle = .rounded
-        dismissBtn.controlSize = .regular
-        dismissBtn.font = NSFont.systemFont(ofSize: 12, weight: .medium)
-        dismissBtn.frame = NSRect(x: bannerW - 80, y: 19, width: 68, height: 30)
-        container.addSubview(dismissBtn)
+        let okTitle = kind == .water ? "喝好了 ✓" : "知道了 ✓"
+        let okBtn = NSButton(title: okTitle, target: self, action: #selector(dismissReminderBanner))
+        okBtn.bezelStyle = .rounded
+        okBtn.controlSize = .large
+        okBtn.keyEquivalent = "\r"
+        okBtn.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
+        okBtn.frame = NSRect(x: cardW / 2 + 8, y: 14, width: 136, height: 36)
+        card.addSubview(okBtn)
 
-        panel.contentView = container
+        let snoozeBtn = NSButton(title: "5 分钟后再提醒", target: self, action: #selector(snoozeReminderOverlay))
+        snoozeBtn.bezelStyle = .rounded
+        snoozeBtn.controlSize = .large
+        snoozeBtn.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        snoozeBtn.frame = NSRect(x: cardW / 2 - 144, y: 14, width: 136, height: 36)
+        card.addSubview(snoozeBtn)
+
+        overlay.addSubview(card)
+        panel.contentView = overlay
         panel.orderFrontRegardless()
         reminderBannerPanel = panel
 
         NSSound(named: NSSound.Name("Glass"))?.play()
 
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.22
+            ctx.duration = 0.28
             panel.animator().alphaValue = 1.0
         }
 
-        let work = DispatchWorkItem { [weak self] in
-            self?.dismissReminderBanner()
+        // 30fps smooth animation loop for waves, bubbles & hero frames
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak overlay] _ in
+            overlay?.needsDisplay = true
         }
-        reminderBannerDismissWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10.0, execute: work)
+        RunLoop.main.add(timer, forMode: .common)
+        reminderOverlayTimer = timer
+    }
+
+    @objc private func snoozeReminderOverlay() {
+        let kind = reminderOverlayKind ?? .water
+        reminderDeadlines[kind] = Date().addingTimeInterval(5 * 60)
+        dismissReminderBanner()
+        showBubble("好哒，5 分钟后再提醒你！", duration: 2.2)
     }
 
     @objc private func dismissReminderBanner() {
-        reminderBannerDismissWork?.cancel()
-        reminderBannerDismissWork = nil
+        reminderOverlayTimer?.invalidate()
+        reminderOverlayTimer = nil
+        reminderOverlayKind = nil
         if let panel = reminderBannerPanel {
             reminderBannerPanel = nil
             NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.18
+                ctx.duration = 0.22
                 panel.animator().alphaValue = 0
             }, completionHandler: {
                 panel.orderOut(nil)
@@ -1216,11 +1367,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let elapsed = max(0, now.timeIntervalSince(current.start))
         petView.reminderText = (current.kind == .focus ? reminderConfig?.focusQuote : reminderConfig?.waterQuote)
             ?? current.kind.fallbackQuote
-        if reminderFrames.isEmpty {
+        let activeFrames = reminderFrames(for: current.kind)
+        if activeFrames.isEmpty {
             petView.currentImage = idleFrames.first
         } else {
-            let frame = Int(elapsed * 3.5) % reminderFrames.count
-            petView.currentImage = reminderFrames[frame]
+            let frame = Int(elapsed * 3.5) % activeFrames.count
+            petView.currentImage = activeFrames[frame]
         }
         petView.faceLeft = false
         petView.tiltAngle = 0

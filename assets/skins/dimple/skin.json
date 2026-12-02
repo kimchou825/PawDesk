@@ -2,6 +2,7 @@
   "name": "小酒窝（灵能百分百）",
   "reminders": {
     "prefix": "remind_break",
+    "focusPrefix": "remind_focus",
     "focusQuote": "哼，歇会儿，起来活动！",
     "waterQuote": "喂，听本大爷的，先喝水！"
   },
