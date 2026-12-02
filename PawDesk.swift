@@ -309,7 +309,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var state: PetState = .idle
     var stateStartTick: Double = 0
     var autoWalk: Bool = true
-    var avoidText: Bool = true
+    var avoidText: Bool = UserDefaults.standard.bool(forKey: "avoidTextEnabled")
     var screenCaptureFailed: Bool = false
     var followMouseScreen: Bool = true
     var mouseOtherScreenSince: Date? = nil
@@ -870,12 +870,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func toggleAvoidText() {
         avoidText.toggle()
+        UserDefaults.standard.set(avoidText, forKey: "avoidTextEnabled")
         if avoidText {
             screenCaptureFailed = false
         }
         if avoidText && !CGPreflightScreenCaptureAccess() {
             CGRequestScreenCaptureAccess()
         }
+        statusItem.menu = buildMenu()
         showBubble(avoidText ? "已开启文字避让 👀" : "已关闭文字避让", duration: 2.0)
     }
 
@@ -1668,7 +1670,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             do {
                 content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
             } catch {
-                DispatchQueue.main.async { self.screenCaptureFailed = true }
+                DispatchQueue.main.async {
+                    self.screenCaptureFailed = true
+                    self.avoidText = false
+                    UserDefaults.standard.set(false, forKey: "avoidTextEnabled")
+                    self.statusItem.menu = self.buildMenu()
+                }
                 self.logDebug("SCShareableContent failed, pausing screen capture: \(error.localizedDescription)")
                 return
             }
@@ -1807,7 +1814,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             do {
                 content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
             } catch {
-                DispatchQueue.main.async { self.screenCaptureFailed = true }
+                DispatchQueue.main.async {
+                    self.screenCaptureFailed = true
+                    self.avoidText = false
+                    UserDefaults.standard.set(false, forKey: "avoidTextEnabled")
+                    self.statusItem.menu = self.buildMenu()
+                }
                 self.logDebug("SCShareableContent failed, pausing screen capture: \(error.localizedDescription)")
                 return
             }
