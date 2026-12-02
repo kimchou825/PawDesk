@@ -10,7 +10,7 @@
 		</data>
 		<key>Resources/assets/skins/dimple/README.md</key>
 		<data>
-		5CHT6/+OAaRmIELoip1XR8P6RD0=
+		MrYU8qN5/hc8UK0ILIAedrZ7Ydo=
 		</data>
 		<key>Resources/assets/skins/dimple/doodle_0.png</key>
 		<data>
@@ -120,6 +120,22 @@
 		<data>
 		AMmwetE0kTdhjP5R81jiCi/SjDM=
 		</data>
+		<key>Resources/assets/skins/dimple/remind_break_0.png</key>
+		<data>
+		7qYao4szkJV5If9y+08yvtsCf0E=
+		</data>
+		<key>Resources/assets/skins/dimple/remind_break_1.png</key>
+		<data>
+		HuhgBRDb6hSASwgzWTSl8UeU6/I=
+		</data>
+		<key>Resources/assets/skins/dimple/remind_break_2.png</key>
+		<data>
+		wvf8zX8omFew1cHwoQneIl7mq1Y=
+		</data>
+		<key>Resources/assets/skins/dimple/remind_break_3.png</key>
+		<data>
+		Tnb0f6fqLOXXguh3LI/zbMEzmFA=
+		</data>
 		<key>Resources/assets/skins/dimple/shock_0.png</key>
 		<data>
 		p+H0IESdPrq7KdUxtzxiflVpSCU=
@@ -138,7 +154,7 @@
 		</data>
 		<key>Resources/assets/skins/dimple/skin.json</key>
 		<data>
-		WKavEvaOMWU+KmcFNUWo30YmDik=
+		q6pzx2nwwR78hXtLSfffaInZMD4=
 		</data>
 		<key>Resources/assets/skins/dimple/sleep_0.png</key>
 		<data>
@@ -182,7 +198,7 @@
 		</data>
 		<key>Resources/assets/skins/kunkun/README.md</key>
 		<data>
-		/um0CxWiJ8XPHV3ZEOAYSppYYVE=
+		tcm0ZJfuMM0g4hAXAYVad48pFI0=
 		</data>
 		<key>Resources/assets/skins/kunkun/app_icon_1024.png</key>
 		<data>
@@ -280,9 +296,25 @@
 		<data>
 		FbYy5RfijvJGmweAfWBY4mCTTzg=
 		</data>
+		<key>Resources/assets/skins/kunkun/remind_break_0.png</key>
+		<data>
+		Ubt1VlQ62lfCIzrjln07Rj55EpU=
+		</data>
+		<key>Resources/assets/skins/kunkun/remind_break_1.png</key>
+		<data>
+		jtAweVQMdv2ukEX1Wt/74Sj8daY=
+		</data>
+		<key>Resources/assets/skins/kunkun/remind_break_2.png</key>
+		<data>
+		jumNvmx8GnJqt+gNCT4dnbMApEM=
+		</data>
+		<key>Resources/assets/skins/kunkun/remind_break_3.png</key>
+		<data>
+		iK6fis/LqBJQMl88PWC1LvcYSTY=
+		</data>
 		<key>Resources/assets/skins/kunkun/skin.json</key>
 		<data>
-		H/YULWNMNFQC5viBt+gK08VWmgc=
+		t4kwpo20eLk03ju2eVSoN2zK0L0=
 		</data>
 		<key>Resources/assets/skins/kunkun/sprite-sheet-16-white.png</key>
 		<data>
@@ -330,7 +362,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			BVkoxnHOeWFbfH5K/nTFh9l9jhi+jX8xQfSLhlSj32E=
+			W4fxaCkoE5ysTz7+NW0MKJQ109kEFQJBDfSBigr+IdU=
 			</data>
 		</dict>
 		<key>Resources/assets/skins/dimple/doodle_0.png</key>
@@ -522,6 +554,34 @@
 			m831ZGqrFGY25Ex2Kp8PxhgUHUPdWhAGqsOW14f8Cew=
 			</data>
 		</dict>
+		<key>Resources/assets/skins/dimple/remind_break_0.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			IMpPWNMoEkKDb4R72Fnl4b9XFGh4cd7Zn3e7v1BIji0=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/dimple/remind_break_1.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			LzTOP9jnOtPyb5vo0OcrWH2cjamBJILcc1y6jX2+s+0=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/dimple/remind_break_2.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			RU7vJWDmylddnIN0d3JVBWo5tpuUbcauAPBKTve+rtY=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/dimple/remind_break_3.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			c9dgInwInNVT4a4QKBahFmPkLWMl3si/k5zIXZ3BdE4=
+			</data>
+		</dict>
 		<key>Resources/assets/skins/dimple/shock_0.png</key>
 		<dict>
 			<key>hash2</key>
@@ -554,7 +614,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			srbZWMeakPnP6+uqXVaAr/Vu5ZqD0eYrRJ2H8kvbGSM=
+			F85sPART6iOyDATnpkTzMKbNiVD75kbhYySRD2+CBug=
 			</data>
 		</dict>
 		<key>Resources/assets/skins/dimple/sleep_0.png</key>
@@ -631,7 +691,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			F6FuDWROOZZC/BZsAD679GO2bwuQ1UvRq9nVZpmA3bQ=
+			i6yhczCG683q0RSIjoIz+ZkjFWUBvwyXc/Ezg3GZBHw=
 			</data>
 		</dict>
 		<key>Resources/assets/skins/kunkun/app_icon_1024.png</key>
@@ -802,11 +862,39 @@
 			XRnvL+v/w/m9UP2NqDZBrrDtp0u+J9Xdtx+rWLFpgnQ=
 			</data>
 		</dict>
+		<key>Resources/assets/skins/kunkun/remind_break_0.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			DsNRj/d4hzs4ifU0ANaMsrIsVzQXfvJosHMFrq9GTy8=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/kunkun/remind_break_1.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			hxB1Ubqf2apvcxJoL5WijsZ5FX4LqVQhanyM5/1+LUI=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/kunkun/remind_break_2.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			MsOXu45lIG4tWUOD1WKWAgfsk2iZRTNuPPe/iglP3ek=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/kunkun/remind_break_3.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			wC8GVJcRbAfycS7/bZNVWQE9vis9MNb2z6miLbTeK9g=
+			</data>
+		</dict>
 		<key>Resources/assets/skins/kunkun/skin.json</key>
 		<dict>
 			<key>hash2</key>
 			<data>
-			a5LeGpnrIaQ+MAbAHpwQzb3tutbYA99OU0VtHG4gfzQ=
+			P1QIx1RCzz+x7oM34Mybjx6AnmPkOIkrl1NA7EXPSzU=
 			</data>
 		</dict>
 		<key>Resources/assets/skins/kunkun/sprite-sheet-16-white.png</key>

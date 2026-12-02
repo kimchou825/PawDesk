@@ -1,5 +1,10 @@
 {
   "name": "小酒窝（灵能百分百）",
+  "reminders": {
+    "prefix": "remind_break",
+    "focusQuote": "哼，歇会儿，起来活动！",
+    "waterQuote": "喂，听本大爷的，先喝水！"
+  },
   "menuBarIcon": "👻",
   "menuBarIconImage": "menubar_icon.png",
   "greeting": "哟，终于来了？等你好久了",

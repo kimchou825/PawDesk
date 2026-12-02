@@ -43,12 +43,30 @@ struct SkinTimeGreetings: Codable {
     var night: String?      // 23:00 - 04:59
 }
 
+struct SkinReminderConfig: Codable {
+    var prefix: String
+    var focusQuote: String
+    var waterQuote: String
+}
+
+private enum ReminderKind: Int, CaseIterable {
+    case focus, water
+
+    var minutes: Int { self == .focus ? 25 : 45 }
+    var name: String { self == .focus ? "专注" : "喝水 / 久坐" }
+    var symbol: String { self == .focus ? "timer" : "drop" }
+    var fallbackQuote: String {
+        self == .focus ? "专注结束，站起来活动一下！" : "该喝水啦，起来活动一下！"
+    }
+}
+
 struct SkinConfig: Codable {
     var name: String?
     var menuBarIcon: String?      // Emoji or short text for macOS menu bar (e.g. "🏀", default "🐾")
     var menuBarIconImage: String? // Optional PNG filename in skin dir (e.g. "menubar_icon.png", 36x36)
     var greeting: String?
     var timeGreetings: SkinTimeGreetings? // Optional time-of-day greetings overriding `greeting`
+    var reminders: SkinReminderConfig?
     var action1Title: String?     // Shown in menu bar Easter Egg submenu ONLY if action1 frames exist
     var action1TriggerHint: String?
     var action1Prefix: String?    // Default "bball" (also checks "action1")
@@ -108,6 +126,7 @@ class PetView: NSView {
     var shakeOffsetX: CGFloat = 0
     var tiltAngle: CGFloat = 0
     var bubbleText: String?
+    var reminderText: String?
     var trackEyes: Bool = false
     var mouseScreenPos: NSPoint = .zero
     var eyeConfig: SkinEyeConfig? = nil
@@ -150,7 +169,7 @@ class PetView: NSView {
             }
         }
 
-        if let text = bubbleText, !text.isEmpty {
+        if let text = reminderText ?? bubbleText, !text.isEmpty {
             drawSpeechBubble(text: text)
         }
     }
@@ -338,7 +357,7 @@ class PetWindow: NSWindow {
     override var canBecomeKey: Bool { true }
 }
 
-class AppDelegate: NSObject, NSApplicationDelegate {
+class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var window: PetWindow!
     var petView: PetView!
     var statusItem: NSStatusItem!
@@ -354,6 +373,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var extraActions: [LoadedExtraAction] = []
     var dragFrames: [NSImage] = []
     var sleepFrames: [NSImage] = []
+    private var reminderFrames: [NSImage] = []
+    private var reminderConfig: SkinReminderConfig?
+    private var reminderDeadlines: [ReminderKind: Date] = [:]
+    private var presentedReminder: (kind: ReminderKind, start: Date)?
+    private let reminderDisplayDuration: TimeInterval = 4
 
     var state: PetState = .idle
     var stateStartTick: Double = 0
@@ -644,6 +668,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Strictly load skin-specific special actions only from this skin's folder (never leak from another skin)
         let cfg = activeSkin?.config
+        reminderConfig = cfg?.reminders
+        reminderFrames = reminderConfig.map { loadSeq($0.prefix, count: 4) } ?? []
         let a1Prefix = cfg?.action1Prefix ?? "bball"
         let a2Prefix = cfg?.action2Prefix ?? "dance"
         var a1 = loadSeq(a1Prefix, count: 4)
@@ -842,6 +868,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.menu = buildMenu()
     }
 
+    private func menuItem(_ title: String, symbol: String, action: Selector? = nil, key: String = "") -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        let configuration = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(configuration)
+        return item
+    }
+
     private func buildMenu(includeEasterEggs: Bool = true) -> NSMenu {
         let menu = NSMenu()
         // Easter-egg actions live ONLY in a collapsed submenu in the macOS menu bar (kept out of right-click menu!)
@@ -862,21 +896,28 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 eggMenu.addItem(withTitle: "💤 摸鱼打盹", action: #selector(doSleep), keyEquivalent: "")
             }
             if !eggMenu.items.isEmpty {
-                let eggItem = NSMenuItem(title: "🎁 彩蛋动作", action: nil, keyEquivalent: "")
+                let eggItem = menuItem("彩蛋动作", symbol: "gift")
                 eggItem.submenu = eggMenu
                 menu.addItem(eggItem)
                 menu.addItem(NSMenuItem.separator())
             }
         }
 
-        let walkTitle = autoWalk ? "🚶 自动溜达：开" : "🧍 自动溜达：关（原地待机）"
-        menu.addItem(withTitle: walkTitle, action: #selector(toggleAutoWalk), keyEquivalent: "")
-        let avoidTitle = avoidText ? "👀 智能避让文字：开" : "👀 智能避让文字：关"
-        menu.addItem(withTitle: avoidTitle, action: #selector(toggleAvoidText), keyEquivalent: "")
-        let followTitle = followMouseScreen ? "🖥️ 自动跨屏跟随：开" : "🖥️ 自动跨屏跟随：关"
-        menu.addItem(withTitle: followTitle, action: #selector(toggleFollowMouseScreen), keyEquivalent: "")
+        let reminderMenu = NSMenu()
+        reminderMenu.delegate = self
+        populateReminderMenu(reminderMenu)
+        let reminderItem = menuItem("计时提醒", symbol: "timer")
+        reminderItem.submenu = reminderMenu
+        menu.addItem(reminderItem)
+
+        let walkTitle = autoWalk ? "自动溜达：开" : "自动溜达：关（原地待机）"
+        menu.addItem(menuItem(walkTitle, symbol: "figure.walk", action: #selector(toggleAutoWalk)))
+        let avoidTitle = avoidText ? "智能避让文字：开" : "智能避让文字：关"
+        menu.addItem(menuItem(avoidTitle, symbol: "eye", action: #selector(toggleAvoidText)))
+        let followTitle = followMouseScreen ? "自动跨屏跟随：开" : "自动跨屏跟随：关"
+        menu.addItem(menuItem(followTitle, symbol: "display", action: #selector(toggleFollowMouseScreen)))
         if eventTap == nil {
-            menu.addItem(withTitle: "⚠️ 未获键盘权限（点此去「输入监控」授权）", action: #selector(openInputMonitoringSettings), keyEquivalent: "")
+            menu.addItem(menuItem("未获键盘权限（点此去「输入监控」授权）", symbol: "exclamationmark.triangle", action: #selector(openInputMonitoringSettings)))
         }
         menu.addItem(NSMenuItem.separator())
 
@@ -889,7 +930,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
         skinMenu.addItem(NSMenuItem.separator())
         skinMenu.addItem(withTitle: "🔄 重新扫描皮肤", action: #selector(rescanSkins), keyEquivalent: "")
-        let skinItem = NSMenuItem(title: "🎨 切换皮肤", action: nil, keyEquivalent: "")
+        let skinItem = menuItem("切换皮肤", symbol: "paintpalette")
         skinItem.submenu = skinMenu
         menu.addItem(skinItem)
 
@@ -897,14 +938,85 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         sizeMenu.addItem(withTitle: "小号 (92px)", action: #selector(setSizeSmall), keyEquivalent: "")
         sizeMenu.addItem(withTitle: "中号 (116px)", action: #selector(setSizeMedium), keyEquivalent: "")
         sizeMenu.addItem(withTitle: "大号 (160px)", action: #selector(setSizeLarge), keyEquivalent: "")
-        let sizeItem = NSMenuItem(title: "📐 调整大小", action: nil, keyEquivalent: "")
+        let sizeItem = menuItem("调整大小", symbol: "ruler")
         sizeItem.submenu = sizeMenu
         menu.addItem(sizeItem)
 
-        menu.addItem(withTitle: "🔄 检查更新 (当前 v\(currentVersion))", action: #selector(checkUpdatesManual), keyEquivalent: "")
+        menu.addItem(menuItem("检查更新 (当前 v\(currentVersion))", symbol: "arrow.clockwise", action: #selector(checkUpdatesManual)))
         menu.addItem(NSMenuItem.separator())
-        menu.addItem(withTitle: "❌ 退出桌宠", action: #selector(quitApp), keyEquivalent: "q")
+        menu.addItem(menuItem("退出桌宠", symbol: "xmark.circle", action: #selector(quitApp), key: "q"))
         return menu
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        populateReminderMenu(menu)
+    }
+
+    private func populateReminderMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let now = Date()
+        for kind in ReminderKind.allCases {
+            if let deadline = reminderDeadlines[kind] {
+                let remaining = max(0, Int(ceil(deadline.timeIntervalSince(now))))
+                let clock = String(format: "%02d:%02d", remaining / 60, remaining % 60)
+                let status = menuItem("\(kind.name)剩余 \(clock)", symbol: kind.symbol)
+                status.isEnabled = false
+                menu.addItem(status)
+                let cancel = menuItem("取消\(kind.name)提醒", symbol: "xmark.circle", action: #selector(cancelReminder(_:)))
+                cancel.target = self
+                cancel.tag = kind.rawValue
+                menu.addItem(cancel)
+            } else {
+                let start = menuItem("\(kind.name) · \(kind.minutes) 分钟", symbol: kind.symbol, action: #selector(startReminder(_:)))
+                start.target = self
+                start.tag = kind.rawValue
+                menu.addItem(start)
+            }
+            if kind == .focus { menu.addItem(.separator()) }
+        }
+    }
+
+    @objc private func startReminder(_ sender: NSMenuItem) {
+        guard let kind = ReminderKind(rawValue: sender.tag), reminderDeadlines[kind] == nil else { return }
+        reminderDeadlines[kind] = Date().addingTimeInterval(TimeInterval(kind.minutes * 60))
+        showBubble(kind == .focus ? "专注计时开始！" : "45 分钟后提醒你喝水。", duration: 2)
+    }
+
+    @objc private func cancelReminder(_ sender: NSMenuItem) {
+        guard let kind = ReminderKind(rawValue: sender.tag),
+              reminderDeadlines.removeValue(forKey: kind) != nil else { return }
+        showBubble(kind == .focus ? "专注计时已取消。" : "喝水提醒已取消。", duration: 2)
+    }
+
+    private func renderReminder(at now: Date) -> Bool {
+        if let current = presentedReminder, now.timeIntervalSince(current.start) >= reminderDisplayDuration {
+            presentedReminder = nil
+            petView.reminderText = nil
+        }
+        if presentedReminder == nil && !isDragging,
+           let due = ReminderKind.allCases.compactMap({ kind in
+               reminderDeadlines[kind].map { (kind: kind, deadline: $0) }
+           }).filter({ $0.deadline <= now }).min(by: { $0.deadline < $1.deadline }) {
+            reminderDeadlines.removeValue(forKey: due.kind)
+            presentedReminder = (due.kind, now)
+            window.orderFrontRegardless()
+        }
+        guard let current = presentedReminder else { return false }
+
+        let elapsed = max(0, now.timeIntervalSince(current.start))
+        petView.reminderText = (current.kind == .focus ? reminderConfig?.focusQuote : reminderConfig?.waterQuote)
+            ?? current.kind.fallbackQuote
+        if reminderFrames.isEmpty {
+            petView.currentImage = idleFrames.first
+        } else {
+            let frame = min(Int(elapsed * 3.5), reminderFrames.count - 1)
+            petView.currentImage = reminderFrames[frame]
+        }
+        petView.faceLeft = false
+        petView.tiltAngle = 0
+        petView.bobOffset = elapsed < 1 ? CGFloat(sin(elapsed * .pi) * 10) : 0
+        petView.needsDisplay = true
+        return true
     }
 
     private func showContextMenu(with event: NSEvent) {
@@ -1635,6 +1747,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         petView.trackEyes = false
         petView.isTyping = false
         petView.shakeOffsetX = 0
+
+        if renderReminder(at: now) { return }
 
         if isDragging {
             if !dragFrames.isEmpty {

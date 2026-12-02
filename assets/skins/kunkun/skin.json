@@ -1,5 +1,10 @@
 {
   "name": "坤坤（经典小黑子）",
+  "reminders": {
+    "prefix": "remind_break",
+    "focusQuote": "练习结束，起来活动一下！",
+    "waterQuote": "该喝水啦，球先放一放！"
+  },
   "menuBarIcon": "🏀",
   "greeting": "全民制作人们大家好 🏀",
   "action1Title": "🏀 打篮球",
