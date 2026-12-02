@@ -1334,17 +1334,65 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func extractReleaseNotes(from html: String) -> String {
         // GitHub Release page wraps the release notes body in <div ... class="markdown-body ...">...</div>
-        let pattern = #"<div[^>]*class="[^"]*markdown-body[^"]*"[^>]*>([\s\S]*?)</div>"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
-              let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
-              let range = Range(match.range(at: 1), in: html) else {
+        let openPattern = #"<div[^>]*class="[^"]*markdown-body[^"]*"[^>]*>"#
+        guard let openRegex = try? NSRegularExpression(pattern: openPattern, options: [.caseInsensitive]),
+              let openMatch = openRegex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+              let openRange = Range(openMatch.range, in: html) else {
             return ""
         }
-        var text = String(html[range])
-        // Convert common block/list HTML tags into readable plain text with bullets & newlines
-        let replacements: [(String, String)] = [
-            (#"<li[^>]*>"#, "\n• "),
-            (#"</(p|div|h[1-6]|li|tr|blockquote)>"#, "\n"),
+        // Balance nested <div>...</div> tags so inner heading divs don't truncate the release notes
+        let tail = html[openRange.upperBound...]
+        var depth = 1
+        var bodyEnd = tail.endIndex
+        if let divRegex = try? NSRegularExpression(pattern: #"</?div\b[^>]*>"#, options: [.caseInsensitive]) {
+            let nsTail = String(tail)
+            let matches = divRegex.matches(in: nsTail, range: NSRange(nsTail.startIndex..., in: nsTail))
+            for m in matches {
+                guard let r = Range(m.range, in: nsTail) else { continue }
+                let token = nsTail[r].lowercased()
+                if token.hasPrefix("</div") {
+                    depth -= 1
+                    if depth == 0 {
+                        bodyEnd = tail.index(tail.startIndex, offsetBy: nsTail.distance(from: nsTail.startIndex, to: r.lowerBound))
+                        break
+                    }
+                } else {
+                    depth += 1
+                }
+            }
+        }
+        var text = String(tail[..<bodyEnd])
+        // Remove anchor icons / SVGs and preserve semantic headings, list items, bold, and inline code
+        let preClean: [(String, String)] = [
+            (#"<svg[\s\S]*?</svg>"#, ""),
+            (#"<a[^>]*class="[^"]*anchor[^"]*"[^>]*>[\s\S]*?</a>"#, ""),
+            (#"<(strong|b)\b[^>]*>([\s\S]*?)</\1>"#, "@@B@@$2@@/B@@"),
+            (#"<code\b[^>]*>([\s\S]*?)</code>"#, "@@C@@$1@@/C@@")
+        ]
+        for (pat, rep) in preClean {
+            if let r = try? NSRegularExpression(pattern: pat, options: [.caseInsensitive]) {
+                text = r.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: rep)
+            }
+        }
+        // Collapse internal newlines inside <h1>..<h6> and <li> so each heading/bullet stays on one marked line
+        for (tagPat, marker) in [(#"<h[1-6][^>]*>([\s\S]*?)</h[1-6]>"#, "@@H@@"), (#"<li[^>]*>([\s\S]*?)</li>"#, "@@LI@@")] {
+            if let r = try? NSRegularExpression(pattern: tagPat, options: [.caseInsensitive]) {
+                let nsText = text as NSString
+                let matches = r.matches(in: text, range: NSRange(location: 0, length: nsText.length)).reversed()
+                var mutable = text
+                for m in matches {
+                    guard let fullR = Range(m.range, in: mutable),
+                          let innerR = Range(m.range(at: 1), in: mutable) else { continue }
+                    let inner = String(mutable[innerR])
+                        .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+                        .trimmingCharacters(in: .whitespaces)
+                    mutable.replaceSubrange(fullR, with: "\n\(marker)\(inner)\n")
+                }
+                text = mutable
+            }
+        }
+        let postClean: [(String, String)] = [
+            (#"</(p|div|tr|blockquote)>"#, "\n"),
             (#"<br\s*/?>"#, "\n"),
             (#"<[^>]+>"#, ""),
             (#"&amp;"#, "&"),
@@ -1354,12 +1402,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (#"&#39;"#, "'"),
             (#"&nbsp;"#, " ")
         ]
-        for (pat, rep) in replacements {
+        for (pat, rep) in postClean {
             if let r = try? NSRegularExpression(pattern: pat, options: [.caseInsensitive]) {
                 text = r.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: rep)
             }
         }
-        // Collapse excessive blank lines
         let lines = text
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -1367,21 +1414,176 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return lines.joined(separator: "\n")
     }
 
-    private func makeScrollableNotesView(text: String) -> NSView {
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 380, height: 180))
-        scroll.hasVerticalScroller = true
-        scroll.borderType = .bezelBorder
-        scroll.drawsBackground = true
+    private func buildStyledInlineText(
+        _ raw: String,
+        baseFont: NSFont,
+        boldFont: NSFont,
+        codeFont: NSFont,
+        baseColor: NSColor,
+        paragraphStyle: NSParagraphStyle,
+        autoBoldLeadIn: Bool
+    ) -> NSAttributedString {
+        let result = NSMutableAttributedString()
+        let baseAttrs: [NSAttributedString.Key: Any] = [
+            .font: baseFont,
+            .foregroundColor: baseColor,
+            .paragraphStyle: paragraphStyle
+        ]
+        let boldAttrs: [NSAttributedString.Key: Any] = [
+            .font: boldFont,
+            .foregroundColor: NSColor.labelColor,
+            .paragraphStyle: paragraphStyle
+        ]
+        let codeAttrs: [NSAttributedString.Key: Any] = [
+            .font: codeFont,
+            .foregroundColor: NSColor.labelColor,
+            .backgroundColor: NSColor.quaternaryLabelColor,
+            .paragraphStyle: paragraphStyle
+        ]
 
-        let tv = NSTextView(frame: NSRect(x: 0, y: 0, width: 365, height: 180))
+        let hasExplicitBold = raw.contains("@@B@@")
+        let tokenPattern = #"@@B@@([\s\S]*?)@@/B@@|@@C@@([\s\S]*?)@@/C@@"#
+        if let regex = try? NSRegularExpression(pattern: tokenPattern, options: []) {
+            let nsRaw = raw as NSString
+            let matches = regex.matches(in: raw, range: NSRange(location: 0, length: nsRaw.length))
+            var cursor = 0
+            for m in matches {
+                if m.range.location > cursor {
+                    let plain = nsRaw.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
+                    result.append(NSAttributedString(string: plain, attributes: baseAttrs))
+                }
+                if m.range(at: 1).location != NSNotFound {
+                    let boldText = nsRaw.substring(with: m.range(at: 1))
+                        .replacingOccurrences(of: "@@C@@", with: "")
+                        .replacingOccurrences(of: "@@/C@@", with: "")
+                    result.append(NSAttributedString(string: boldText, attributes: boldAttrs))
+                } else if m.range(at: 2).location != NSNotFound {
+                    let codeText = " " + nsRaw.substring(with: m.range(at: 2)) + " "
+                    result.append(NSAttributedString(string: codeText, attributes: codeAttrs))
+                }
+                cursor = m.range.location + m.range.length
+            }
+            if cursor < nsRaw.length {
+                let tail = nsRaw.substring(from: cursor)
+                result.append(NSAttributedString(string: tail, attributes: baseAttrs))
+            }
+        } else {
+            let clean = raw
+                .replacingOccurrences(of: "@@B@@", with: "")
+                .replacingOccurrences(of: "@@/B@@", with: "")
+                .replacingOccurrences(of: "@@C@@", with: "")
+                .replacingOccurrences(of: "@@/C@@", with: "")
+            result.append(NSAttributedString(string: clean, attributes: baseAttrs))
+        }
+
+        // If a bullet item has no explicit <strong>, auto-bold a concise "标题：" lead-in
+        if autoBoldLeadIn && !hasExplicitBold {
+            let str = result.string
+            if let colonRange = str.range(of: "：") ?? str.range(of: ": ") {
+                let prefixLen = str.distance(from: str.startIndex, to: colonRange.upperBound)
+                if prefixLen > 0 && prefixLen <= 16 {
+                    let nsRange = NSRange(str.startIndex..<colonRange.upperBound, in: str)
+                    result.addAttributes(boldAttrs, range: nsRange)
+                }
+            }
+        }
+        return result
+    }
+
+    private func makeScrollableNotesView(formatted text: String) -> NSView {
+        let width: CGFloat = 420
+        let height: CGFloat = 240
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        scroll.drawsBackground = true
+        scroll.backgroundColor = .textBackgroundColor
+        scroll.wantsLayer = true
+        scroll.layer?.cornerRadius = 10
+        scroll.layer?.masksToBounds = true
+        scroll.layer?.borderWidth = 1
+        scroll.layer?.borderColor = NSColor.separatorColor.cgColor
+
+        let tv = NSTextView(frame: NSRect(x: 0, y: 0, width: width, height: height))
         tv.isEditable = false
         tv.isSelectable = true
         tv.drawsBackground = false
-        tv.font = NSFont.systemFont(ofSize: 12.5)
-        tv.textColor = .labelColor
-        tv.textContainerInset = NSSize(width: 8, height: 8)
-        tv.string = text
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.autoresizingMask = [.width]
+        tv.textContainer?.widthTracksTextView = true
+        tv.textContainerInset = NSSize(width: 14, height: 12)
+
+        let bodyFont = NSFont.systemFont(ofSize: 12.5, weight: .regular)
+        let boldFont = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        let headingFont = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
+        let codeFont = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+
+        let fullAttr = NSMutableAttributedString()
+        let lines = text.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+
+        for (idx, line) in lines.enumerated() {
+            if idx > 0 {
+                fullAttr.append(NSAttributedString(string: "\n"))
+            }
+            if line.hasPrefix("@@H@@") {
+                let title = String(line.dropFirst(5))
+                    .replacingOccurrences(of: "@@B@@", with: "")
+                    .replacingOccurrences(of: "@@/B@@", with: "")
+                    .replacingOccurrences(of: "@@C@@", with: "")
+                    .replacingOccurrences(of: "@@/C@@", with: "")
+                    .trimmingCharacters(in: .whitespaces)
+                let pStyle = NSMutableParagraphStyle()
+                pStyle.paragraphSpacingBefore = idx == 0 ? 0 : 12
+                pStyle.paragraphSpacing = 5
+                pStyle.lineSpacing = 2
+                fullAttr.append(NSAttributedString(string: title, attributes: [
+                    .font: headingFont,
+                    .foregroundColor: NSColor.labelColor,
+                    .paragraphStyle: pStyle
+                ]))
+            } else if line.hasPrefix("@@LI@@") {
+                let body = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
+                let pStyle = NSMutableParagraphStyle()
+                pStyle.firstLineHeadIndent = 2
+                pStyle.headIndent = 15
+                pStyle.lineSpacing = 3.5
+                pStyle.paragraphSpacing = 6
+                fullAttr.append(NSAttributedString(string: "• ", attributes: [
+                    .font: boldFont,
+                    .foregroundColor: NSColor.secondaryLabelColor,
+                    .paragraphStyle: pStyle
+                ]))
+                fullAttr.append(buildStyledInlineText(
+                    body,
+                    baseFont: bodyFont,
+                    boldFont: boldFont,
+                    codeFont: codeFont,
+                    baseColor: .labelColor,
+                    paragraphStyle: pStyle,
+                    autoBoldLeadIn: true
+                ))
+            } else {
+                let pStyle = NSMutableParagraphStyle()
+                pStyle.paragraphSpacingBefore = idx == 0 ? 0 : 4
+                pStyle.paragraphSpacing = 7
+                pStyle.lineSpacing = 3.5
+                fullAttr.append(buildStyledInlineText(
+                    line,
+                    baseFont: bodyFont,
+                    boldFont: boldFont,
+                    codeFont: codeFont,
+                    baseColor: idx == 0 ? .secondaryLabelColor : .labelColor,
+                    paragraphStyle: pStyle,
+                    autoBoldLeadIn: false
+                ))
+            }
+        }
+
+        tv.textStorage?.setAttributedString(fullAttr)
         scroll.documentView = tv
+        tv.scroll(.zero)
         return scroll
     }
 
@@ -1471,7 +1673,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     alert.messageText = "发现 PawDesk 新版本 \(tagName)"
                     alert.informativeText = "当前版本：v\(self.currentVersion) → 最新版本：\(tagName)"
                     if !releaseNotes.isEmpty {
-                        alert.accessoryView = self.makeScrollableNotesView(text: "【更新公告】\n" + releaseNotes)
+                        alert.accessoryView = self.makeScrollableNotesView(formatted: releaseNotes)
                     } else {
                         alert.informativeText += "\n\n点击下方按钮即可自动下载并重启更新。"
                     }
