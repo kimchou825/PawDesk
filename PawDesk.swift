@@ -56,10 +56,14 @@ private enum ReminderKind: Int, CaseIterable {
 
     var defaultMinutes: Int { self == .focus ? 25 : 45 }
     var durationKey: String { self == .focus ? "focusReminderMinutes" : "waterReminderMinutes" }
+    var repeatKey: String { self == .focus ? "focusReminderRepeat" : "waterReminderRepeat" }
 
     var configuredMinutes: Int {
         let saved = UserDefaults.standard.integer(forKey: durationKey)
         return Self.minuteOptions.contains(saved) ? saved : defaultMinutes
+    }
+    var isRepeating: Bool {
+        UserDefaults.standard.bool(forKey: repeatKey)
     }
     var name: String { self == .focus ? "专注" : "喝水 / 久坐" }
     var symbol: String { self == .focus ? "timer" : "drop" }
@@ -140,6 +144,10 @@ class PetView: NSView {
     var eyeConfig: SkinEyeConfig? = nil
     var isTyping: Bool = false
     var typingHand: Int = 0 // 0 = left paw down, 1 = right paw down
+    // Cross-screen mirror rendering support (draws the clipped half on the adjacent monitor)
+    var virtualBoundsSize: NSSize? = nil
+    var virtualWinOrigin: NSPoint? = nil
+    var renderOffset: NSPoint = .zero
 
     override var isFlipped: Bool { false }
 
@@ -148,8 +156,16 @@ class PetView: NSView {
         NSColor.clear.set()
         dirtyRect.fill()
 
-        let imgSize = min(bounds.width - 8, bounds.height - 44)
-        let imgX = (bounds.width - imgSize) / 2 + shakeOffsetX
+        let drawBounds = virtualBoundsSize.map { NSRect(origin: .zero, size: $0) } ?? bounds
+        NSGraphicsContext.saveGraphicsState()
+        if renderOffset != .zero {
+            let shift = NSAffineTransform()
+            shift.translateX(by: renderOffset.x, yBy: renderOffset.y)
+            shift.concat()
+        }
+
+        let imgSize = min(drawBounds.width - 8, drawBounds.height - 44)
+        let imgX = (drawBounds.width - imgSize) / 2 + shakeOffsetX
         let imgRect = NSRect(x: imgX, y: 6 + bobOffset, width: imgSize, height: imgSize)
 
         if let img = currentImage {
@@ -168,7 +184,7 @@ class PetView: NSView {
             img.draw(in: imgRect, from: .zero, operation: .sourceOver, fraction: 1.0)
             NSGraphicsContext.restoreGraphicsState()
 
-            if trackEyes, let winOrigin = window?.frame.origin {
+            if trackEyes, let winOrigin = virtualWinOrigin ?? window?.frame.origin {
                 drawTrackedPupils(in: imgRect, winOrigin: winOrigin)
             }
 
@@ -178,8 +194,9 @@ class PetView: NSView {
         }
 
         if let text = reminderText ?? bubbleText, !text.isEmpty {
-            drawSpeechBubble(text: text)
+            drawSpeechBubble(text: text, in: drawBounds)
         }
+        NSGraphicsContext.restoreGraphicsState()
     }
 
     private func drawTrackedPupils(in imgRect: NSRect, winOrigin: NSPoint) {
@@ -300,13 +317,13 @@ class PetView: NSView {
         }
     }
 
-    private func drawSpeechBubble(text: String) {
+    private func drawSpeechBubble(text: String, in canvasBounds: NSRect) {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
         paragraph.lineBreakMode = .byWordWrapping
 
         let padX: CGFloat = 12
-        let maxBubbleW = bounds.width - 6
+        let maxBubbleW = canvasBounds.width - 6
         let maxTextW = max(40, maxBubbleW - padX * 2)
 
         var fontSize: CGFloat = 12
@@ -339,8 +356,8 @@ class PetView: NSView {
 
         let bubbleW = min(maxBubbleW, drawSize.width + padX * 2)
         let bubbleH = drawSize.height + padY * 2
-        let bubbleX = (bounds.width - bubbleW) / 2
-        let bubbleY = bounds.height - bubbleH - 2
+        let bubbleX = (canvasBounds.width - bubbleW) / 2
+        let bubbleY = canvasBounds.height - bubbleH - 2
 
         let bubbleRect = NSRect(x: bubbleX, y: bubbleY, width: bubbleW, height: bubbleH)
         let path = NSBezierPath(roundedRect: bubbleRect, xRadius: 10, yRadius: 10)
@@ -368,6 +385,8 @@ class PetWindow: NSWindow {
 class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var window: PetWindow!
     var petView: PetView!
+    var mirrorWindow: NSPanel!
+    var mirrorPetView: PetView!
     var statusItem: NSStatusItem!
 
     var idleFrames: [NSImage] = []
@@ -385,7 +404,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var reminderConfig: SkinReminderConfig?
     private var reminderDeadlines: [ReminderKind: Date] = [:]
     private var presentedReminder: (kind: ReminderKind, start: Date)?
-    private let reminderDisplayDuration: TimeInterval = 4
+    private let reminderDisplayDuration: TimeInterval = 8
+    private var reminderBannerPanel: NSPanel?
+    private var reminderBannerDismissWork: DispatchWorkItem?
 
     var state: PetState = .idle
     var stateStartTick: Double = 0
@@ -803,7 +824,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = false
-        window.level = .floating
+        window.level = .statusBar
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.ignoresMouseEvents = false
 
@@ -811,6 +832,24 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         petView.currentImage = idleFrames.first
         window.contentView = petView
         window.makeKeyAndOrderFront(nil)
+
+        // Seamless cross-screen mirror window: renders the clipped half on the adjacent monitor
+        mirrorWindow = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 10, height: 10),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        mirrorWindow.isOpaque = false
+        mirrorWindow.backgroundColor = .clear
+        mirrorWindow.hasShadow = false
+        mirrorWindow.level = .statusBar
+        mirrorWindow.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        mirrorWindow.ignoresMouseEvents = true
+        mirrorWindow.hidesOnDeactivate = false
+        mirrorPetView = PetView(frame: NSRect(origin: .zero, size: NSSize(width: 10, height: 10)))
+        mirrorWindow.contentView = mirrorPetView
+        mirrorWindow.orderOut(nil)
 
         NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown]) { [weak self] event in
             guard let self = self, event.window == self.window else { return event }
@@ -847,6 +886,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         self.lastDragX = cur.x
                     }
                     self.window.setFrameOrigin(NSPoint(x: self.dragStartOrigin.x + dx, y: self.dragStartOrigin.y + dy))
+                    self.syncCrossScreenMirror()
                 }
             case .leftMouseUp:
                 if self.isDragging {
@@ -967,7 +1007,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let deadline = reminderDeadlines[kind] {
                 let remaining = max(0, Int(ceil(deadline.timeIntervalSince(now))))
                 let clock = String(format: "%02d:%02d", remaining / 60, remaining % 60)
-                let status = menuItem("\(kind.name)剩余 \(clock)", symbol: kind.symbol)
+                let suffix = kind.isRepeating ? "（定期）" : ""
+                let status = menuItem("\(kind.name)剩余 \(clock)\(suffix)", symbol: kind.symbol)
                 status.isEnabled = false
                 menu.addItem(status)
                 let cancel = menuItem("取消\(kind.name)提醒", symbol: "xmark.circle", action: #selector(cancelReminder(_:)))
@@ -975,7 +1016,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 cancel.tag = kind.rawValue
                 menu.addItem(cancel)
             } else {
-                let start = menuItem("\(kind.name) · \(kind.configuredMinutes) 分钟", symbol: kind.symbol, action: #selector(startReminder(_:)))
+                let title = kind.isRepeating
+                    ? "\(kind.name) · 每 \(kind.configuredMinutes) 分钟"
+                    : "\(kind.name) · \(kind.configuredMinutes) 分钟"
+                let start = menuItem(title, symbol: kind.symbol, action: #selector(startReminder(_:)))
                 start.target = self
                 start.tag = kind.rawValue
                 menu.addItem(start)
@@ -983,15 +1027,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if kind == .focus { menu.addItem(.separator()) }
         }
         menu.addItem(.separator())
-        let settings = menuItem("设置时长…", symbol: "slider.horizontal.3", action: #selector(configureReminderDurations))
+        let settings = menuItem("设置时长与循环…", symbol: "slider.horizontal.3", action: #selector(configureReminderDurations))
         settings.target = self
         menu.addItem(settings)
     }
 
     @objc private func configureReminderDurations() {
         let alert = NSAlert()
-        alert.messageText = "设置提醒时长"
-        alert.informativeText = "新时长从下一次启动计时生效。"
+        alert.messageText = "设置提醒时长与循环"
+        alert.informativeText = "勾选「定期重复」后，到点会自动进入下一轮计时。"
         alert.addButton(withTitle: "保存")
         alert.addButton(withTitle: "取消")
 
@@ -1005,20 +1049,28 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             popup.selectItem(withTag: kind.configuredMinutes)
             return popup
         }
-        let fields = NSGridView(views: zip(kinds, choices).map { kind, popup in
-            [NSTextField(labelWithString: kind.name), popup]
-        })
-        fields.columnSpacing = 16
+        let repeatChecks = kinds.map { kind in
+            let checkbox = NSButton(checkboxWithTitle: "定期重复", target: nil, action: nil)
+            checkbox.state = kind.isRepeating ? .on : .off
+            return checkbox
+        }
+        let rows: [[NSView]] = kinds.indices.map { idx in
+            [NSTextField(labelWithString: kinds[idx].name), choices[idx], repeatChecks[idx]]
+        }
+        let fields = NSGridView(views: rows)
+        fields.columnSpacing = 14
         fields.rowSpacing = 8
         fields.setFrameSize(fields.fittingSize)
         alert.accessoryView = fields
 
         NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        for (kind, popup) in zip(kinds, choices) {
-            if let minutes = popup.selectedItem?.tag {
+        for idx in kinds.indices {
+            let kind = kinds[idx]
+            if let minutes = choices[idx].selectedItem?.tag {
                 UserDefaults.standard.set(minutes, forKey: kind.durationKey)
             }
+            UserDefaults.standard.set(repeatChecks[idx].state == .on, forKey: kind.repeatKey)
         }
     }
 
@@ -1026,13 +1078,117 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let kind = ReminderKind(rawValue: sender.tag), reminderDeadlines[kind] == nil else { return }
         let minutes = kind.configuredMinutes
         reminderDeadlines[kind] = Date().addingTimeInterval(TimeInterval(minutes * 60))
-        showBubble(kind == .focus ? "\(minutes) 分钟专注开始！" : "\(minutes) 分钟后提醒你喝水。", duration: 2)
+        if kind.isRepeating {
+            showBubble(kind == .focus ? "每 \(minutes) 分钟定期专注开始！" : "每 \(minutes) 分钟定期提醒你喝水！", duration: 2.2)
+        } else {
+            showBubble(kind == .focus ? "\(minutes) 分钟专注开始！" : "\(minutes) 分钟后提醒你喝水。", duration: 2)
+        }
     }
 
     @objc private func cancelReminder(_ sender: NSMenuItem) {
         guard let kind = ReminderKind(rawValue: sender.tag),
               reminderDeadlines.removeValue(forKey: kind) != nil else { return }
         showBubble(kind == .focus ? "专注计时已取消。" : "喝水提醒已取消。", duration: 2)
+    }
+
+    private func showReminderBanner(kind: ReminderKind, quote: String) {
+        dismissReminderBanner()
+
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? window.screen ?? NSScreen.main
+        let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        let bannerW: CGFloat = 348
+        let bannerH: CGFloat = 68
+        let rect = NSRect(
+            x: vf.midX - bannerW / 2,
+            y: vf.maxY - bannerH - 18,
+            width: bannerW,
+            height: bannerH
+        )
+
+        let panel = NSPanel(
+            contentRect: rect,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = .statusBar
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.hidesOnDeactivate = false
+        panel.alphaValue = 0
+
+        let container = NSVisualEffectView(frame: NSRect(origin: .zero, size: rect.size))
+        container.material = .popover
+        container.blendingMode = .behindWindow
+        container.state = .active
+        container.wantsLayer = true
+        container.layer?.cornerRadius = 16
+        container.layer?.masksToBounds = true
+        container.layer?.borderWidth = 1
+        container.layer?.borderColor = NSColor.separatorColor.cgColor
+
+        // Left: current pet avatar
+        let avatarView = NSImageView(frame: NSRect(x: 12, y: 12, width: 44, height: 44))
+        avatarView.imageScaling = .scaleProportionallyUpOrDown
+        avatarView.image = reminderFrames.first ?? idleFrames.first
+        container.addSubview(avatarView)
+
+        // Middle: title + quote
+        let titleLabel = NSTextField(labelWithString: kind == .focus ? "⏱️ 专注时间到" : "💧 喝水 / 久坐提醒")
+        titleLabel.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
+        titleLabel.textColor = .labelColor
+        titleLabel.frame = NSRect(x: 64, y: 36, width: 196, height: 20)
+        container.addSubview(titleLabel)
+
+        let quoteLabel = NSTextField(labelWithString: quote)
+        quoteLabel.font = NSFont.systemFont(ofSize: 12, weight: .regular)
+        quoteLabel.textColor = .secondaryLabelColor
+        quoteLabel.lineBreakMode = .byTruncatingTail
+        quoteLabel.frame = NSRect(x: 64, y: 14, width: 196, height: 18)
+        container.addSubview(quoteLabel)
+
+        // Right: dismiss button
+        let dismissBtn = NSButton(title: "知道了", target: self, action: #selector(dismissReminderBanner))
+        dismissBtn.bezelStyle = .rounded
+        dismissBtn.controlSize = .regular
+        dismissBtn.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        dismissBtn.frame = NSRect(x: bannerW - 80, y: 19, width: 68, height: 30)
+        container.addSubview(dismissBtn)
+
+        panel.contentView = container
+        panel.orderFrontRegardless()
+        reminderBannerPanel = panel
+
+        NSSound(named: NSSound.Name("Glass"))?.play()
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.22
+            panel.animator().alphaValue = 1.0
+        }
+
+        let work = DispatchWorkItem { [weak self] in
+            self?.dismissReminderBanner()
+        }
+        reminderBannerDismissWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10.0, execute: work)
+    }
+
+    @objc private func dismissReminderBanner() {
+        reminderBannerDismissWork?.cancel()
+        reminderBannerDismissWork = nil
+        if let panel = reminderBannerPanel {
+            reminderBannerPanel = nil
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.18
+                panel.animator().alphaValue = 0
+            }, completionHandler: {
+                panel.orderOut(nil)
+            })
+        }
     }
 
     private func renderReminder(at now: Date) -> Bool {
@@ -1044,9 +1200,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
            let due = ReminderKind.allCases.compactMap({ kind in
                reminderDeadlines[kind].map { (kind: kind, deadline: $0) }
            }).filter({ $0.deadline <= now }).min(by: { $0.deadline < $1.deadline }) {
-            reminderDeadlines.removeValue(forKey: due.kind)
+            if due.kind.isRepeating {
+                reminderDeadlines[due.kind] = now.addingTimeInterval(TimeInterval(due.kind.configuredMinutes * 60))
+            } else {
+                reminderDeadlines.removeValue(forKey: due.kind)
+            }
             presentedReminder = (due.kind, now)
+            let quote = (due.kind == .focus ? reminderConfig?.focusQuote : reminderConfig?.waterQuote)
+                ?? due.kind.fallbackQuote
             window.orderFrontRegardless()
+            showReminderBanner(kind: due.kind, quote: quote)
         }
         guard let current = presentedReminder else { return false }
 
@@ -1056,12 +1219,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if reminderFrames.isEmpty {
             petView.currentImage = idleFrames.first
         } else {
-            let frame = min(Int(elapsed * 3.5), reminderFrames.count - 1)
+            let frame = Int(elapsed * 3.5) % reminderFrames.count
             petView.currentImage = reminderFrames[frame]
         }
         petView.faceLeft = false
         petView.tiltAngle = 0
-        petView.bobOffset = elapsed < 1 ? CGFloat(sin(elapsed * .pi) * 10) : 0
+        petView.bobOffset = elapsed < 2.5 ? CGFloat(abs(sin(elapsed * .pi * 2.0)) * 12) : 0
         petView.needsDisplay = true
         return true
     }
@@ -2199,6 +2362,48 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         petView.needsDisplay = true
+        syncCrossScreenMirror()
+    }
+
+    private func syncCrossScreenMirror() {
+        guard window != nil, mirrorWindow != nil else { return }
+        let wf = window.frame
+        let primaryScreen = window.screen
+        guard let otherScreen = NSScreen.screens.first(where: { $0 != primaryScreen && $0.frame.intersects(wf) }) else {
+            if mirrorWindow.isVisible {
+                mirrorWindow.orderOut(nil)
+            }
+            return
+        }
+        let inter = wf.intersection(otherScreen.frame)
+        guard inter.width >= 1 && inter.height >= 1 else {
+            if mirrorWindow.isVisible {
+                mirrorWindow.orderOut(nil)
+            }
+            return
+        }
+        mirrorPetView.currentImage = petView.currentImage
+        mirrorPetView.faceLeft = petView.faceLeft
+        mirrorPetView.bobOffset = petView.bobOffset
+        mirrorPetView.shakeOffsetX = petView.shakeOffsetX
+        mirrorPetView.tiltAngle = petView.tiltAngle
+        mirrorPetView.bubbleText = petView.bubbleText
+        mirrorPetView.reminderText = petView.reminderText
+        mirrorPetView.trackEyes = petView.trackEyes
+        mirrorPetView.mouseScreenPos = petView.mouseScreenPos
+        mirrorPetView.eyeConfig = petView.eyeConfig
+        mirrorPetView.isTyping = petView.isTyping
+        mirrorPetView.typingHand = petView.typingHand
+        mirrorPetView.virtualBoundsSize = wf.size
+        mirrorPetView.virtualWinOrigin = wf.origin
+        mirrorPetView.renderOffset = NSPoint(x: wf.minX - inter.minX, y: wf.minY - inter.minY)
+
+        mirrorWindow.setFrame(inter, display: true)
+        mirrorPetView.frame = NSRect(origin: .zero, size: inter.size)
+        if !mirrorWindow.isVisible {
+            mirrorWindow.orderFrontRegardless()
+        }
+        mirrorPetView.needsDisplay = true
     }
 
     private func displayID(for screen: NSScreen) -> CGDirectDisplayID? {
