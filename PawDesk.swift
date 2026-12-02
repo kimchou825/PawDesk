@@ -52,7 +52,15 @@ struct SkinReminderConfig: Codable {
 private enum ReminderKind: Int, CaseIterable {
     case focus, water
 
-    var minutes: Int { self == .focus ? 25 : 45 }
+    static let minuteOptions = Array(stride(from: 5, through: 120, by: 5))
+
+    var defaultMinutes: Int { self == .focus ? 25 : 45 }
+    var durationKey: String { self == .focus ? "focusReminderMinutes" : "waterReminderMinutes" }
+
+    var configuredMinutes: Int {
+        let saved = UserDefaults.standard.integer(forKey: durationKey)
+        return Self.minuteOptions.contains(saved) ? saved : defaultMinutes
+    }
     var name: String { self == .focus ? "专注" : "喝水 / 久坐" }
     var symbol: String { self == .focus ? "timer" : "drop" }
     var fallbackQuote: String {
@@ -967,19 +975,58 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 cancel.tag = kind.rawValue
                 menu.addItem(cancel)
             } else {
-                let start = menuItem("\(kind.name) · \(kind.minutes) 分钟", symbol: kind.symbol, action: #selector(startReminder(_:)))
+                let start = menuItem("\(kind.name) · \(kind.configuredMinutes) 分钟", symbol: kind.symbol, action: #selector(startReminder(_:)))
                 start.target = self
                 start.tag = kind.rawValue
                 menu.addItem(start)
             }
             if kind == .focus { menu.addItem(.separator()) }
         }
+        menu.addItem(.separator())
+        let settings = menuItem("设置时长…", symbol: "slider.horizontal.3", action: #selector(configureReminderDurations))
+        settings.target = self
+        menu.addItem(settings)
+    }
+
+    @objc private func configureReminderDurations() {
+        let alert = NSAlert()
+        alert.messageText = "设置提醒时长"
+        alert.informativeText = "新时长从下一次启动计时生效。"
+        alert.addButton(withTitle: "保存")
+        alert.addButton(withTitle: "取消")
+
+        let kinds = ReminderKind.allCases
+        let choices = kinds.map { kind in
+            let popup = NSPopUpButton()
+            for minutes in ReminderKind.minuteOptions {
+                popup.addItem(withTitle: "\(minutes) 分钟")
+                popup.lastItem?.tag = minutes
+            }
+            popup.selectItem(withTag: kind.configuredMinutes)
+            return popup
+        }
+        let fields = NSGridView(views: zip(kinds, choices).map { kind, popup in
+            [NSTextField(labelWithString: kind.name), popup]
+        })
+        fields.columnSpacing = 16
+        fields.rowSpacing = 8
+        fields.setFrameSize(fields.fittingSize)
+        alert.accessoryView = fields
+
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        for (kind, popup) in zip(kinds, choices) {
+            if let minutes = popup.selectedItem?.tag {
+                UserDefaults.standard.set(minutes, forKey: kind.durationKey)
+            }
+        }
     }
 
     @objc private func startReminder(_ sender: NSMenuItem) {
         guard let kind = ReminderKind(rawValue: sender.tag), reminderDeadlines[kind] == nil else { return }
-        reminderDeadlines[kind] = Date().addingTimeInterval(TimeInterval(kind.minutes * 60))
-        showBubble(kind == .focus ? "专注计时开始！" : "45 分钟后提醒你喝水。", duration: 2)
+        let minutes = kind.configuredMinutes
+        reminderDeadlines[kind] = Date().addingTimeInterval(TimeInterval(minutes * 60))
+        showBubble(kind == .focus ? "\(minutes) 分钟专注开始！" : "\(minutes) 分钟后提醒你喝水。", duration: 2)
     }
 
     @objc private func cancelReminder(_ sender: NSMenuItem) {
