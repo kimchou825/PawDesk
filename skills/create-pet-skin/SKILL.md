@@ -87,8 +87,8 @@ Place an optional `skin.json` inside `<skin-id>/skin.json`. Every field is optio
 - `greeting`: Fallback speech bubble shown on startup or immediately after switching to this skin. Leave empty `""` or omit for no greeting bubble.
 - `timeGreetings` *(optional, recommended)*: Time-of-day greeting object `{ "morning": "...", "afternoon": "...", "evening": "...", "night": "..." }` (`05–11`, `12–17`, `18–22`, `23–04`). Overrides `greeting` when matched so morning/night greetings never feel out of place.
 - `reminders` *(optional, recommended)*: Full-screen water & focus reminder configuration `{ "prefix": "remind_break", "focusPrefix": "remind_focus", "waterQuote": "...", "focusQuote": "..." }`. `prefix` loads 4 water-reminder frames (`remind_break_0..3.png`), and optional `focusPrefix` loads 4 dedicated focus-celebration frames (`remind_focus_0..3.png`, falling back to `prefix` if omitted). Both should be high-res `512×512` transparent PNGs so they look sharp on the full-screen reminder overlay.
-- `action1Title` / `action1Prefix` / `action1Quote` / `action1Style` / `action1RandomWeight`: Title, PNG prefix (`<prefix>_0..3.png`), speech bubble, motion style (`"normal"` | `"evil"` | `"float"` | `"shock"` | `"calm"`), and rarity weight (default `5`; higher = more common, `1` = rare SSR, `0` = situational-only) for Special Action 1.
-- `action2Title` / `action2Prefix` / `action2Quote` / `action2Style` / `action2RandomWeight`: Same for Special Action 2.
+- `action1Title` / `action1Prefix` / `action1Quote` / `action1Style` / `action1PingPong` / `action1RandomWeight`: Title, PNG prefix (`<prefix>_0..3.png`), speech bubble, motion style (`"normal"` | `"evil"` | `"float"` | `"shock"` | `"calm"` | `"once"`), optional `pingPong` (`true` plays `0..N-1..1` smoothly without wrap snap), and rarity weight (default `5`; higher = more common, `1` = rare SSR, `0` = situational-only) for Special Action 1.
+- `action2Title` / `action2Prefix` / `action2Quote` / `action2Style` / `action2PingPong` / `action2RandomWeight`: Same for Special Action 2.
 - `quotes`: Random speech bubbles on left-click and autonomous actions. Keep each quote concise (ideally ≤ 14–16 Chinese characters) and **time-neutral** (never put "早安/晚安" in `quotes`).
 - `escapeQuotes`: Random speech bubbles when escaping text (35% probability).
 - `crossScreenQuotes`: Random speech bubbles when following/summoned across screens (35% / 50% probability).
@@ -97,17 +97,19 @@ Place an optional `skin.json` inside `<skin-id>/skin.json`. Every field is optio
   - `right`: `[centerX, centerY, maxHorizontalTravel, maxVerticalTravel]`
   - `pupilSize`: `[width, height]`
   - `leftClip` / `rightClip` *(optional)*: `[x, y, width, height]` clip rects on the 256×256 canvas to keep pupils strictly inside flat-topped or half-lidded eyes.
-- `extraActions` *(optional)*: Array of additional skin-specific Easter-egg actions beyond `action1`/`action2`. Each object supports `id`, `title`, `prefix`, `frameCount` (default `4`), `fps` (default `4.8`), `duration` (default `4.0`), `quotes`, `style` (`"normal"` | `"evil"` | `"float"` | `"shock"` | `"calm"`), and `randomWeight` (default `1`; use `5`/`4` for R common, `2` for SR rare, `1` for SSR ultra-rare, `0` for situational-only).
+- `extraActions` *(optional)*: Array of additional skin-specific Easter-egg actions beyond `action1`/`action2`. Each object supports `id`, `title`, `triggerHint`, `prefix`, `frameCount` (default `4`), `fps` (default `4.8`), `duration` (default `4.0`), `quotes`, `style` (`"normal"` | `"evil"` | `"float"` | `"shock"` | `"calm"` | `"once"`), `pingPong` (default `false`), and `randomWeight` (default `1`; use `5`/`4` for R common, `2` for SR rare, `1` for SSR ultra-rare, `0` for situational-only).
 - **Situational Easter-Egg Triggers** *(optional — pass `"action1"`, `"action2"`, or an `extraActions[].id`)*:
   - `greetingActionId`: Triggered on launch / skin switch (pairs with `timeGreetings` / `greeting`).
   - `doubleClickActionId`: Triggered on quick double-click (`< 0.45s`).
-  - `rapidClickActionId`: Triggered on 4+ rapid clicks (`< 2.4s`).
+  - `rapidClickActionId`: Triggered on 4+ rapid clicks (`< 2.4s`) and high-speed cursor swipe startle.
   - `shakeActionId`: Triggered after vigorously shaking the pet while dragging (3+ horizontal reversals).
   - `typingBurstActionId`: Triggered on pause after 30+ keystrokes within 8 seconds.
   - `careActionId` / `careIntervalMinutes`: Triggered periodically every N minutes of continuous use (default `30`).
   - `escapeDoneActionId`: 30% chance to trigger right after finishing text avoidance.
-- `dragPrefix` / `dragQuotes` *(optional)*: Dedicated drag animation frames (`<prefix>_0..N.png`) and drag speech bubbles (falls back to Action 2 when omitted).
-- `sleepPrefix` / `sleepQuote` / `wakeQuote` / `autoSleepSeconds` *(optional)*: Idle sleep animation frames, status-bar trigger, wake-up quote, and automatic sleep after N seconds of inactivity.
+- `dragPrefix` / `dragQuotes` / `shakeQuotes` *(optional)*: Dedicated drag animation frames (`<prefix>_0..3.png`, played ping-pong smoothly), drag speech bubbles, and shake-specific speech bubbles.
+- `petQuotes` / `startleQuotes` / `peekQuotes` *(optional)*: Micro-interaction quotes for gentle hover petting (3+ horizontal cursor strokes over pet), high-speed cursor swipe startle, and screen-edge peek pop-out.
+- `skits` *(optional)*: Array of autonomous multi-step mini skits (`[ [ { "action": "action2", "duration": 2.8, "quote": "..." }, ... ], ... ]`). Each step supports `"action"` (`"action1"` | `"action2"` | `"<extraAction.id>"` | `"sleep"` | `"idle"`), `"duration"`, and `"quote"`.
+- `sleepPrefix` / `sleepQuote` / `wakeQuote` / `autoSleepSeconds` *(optional)*: Idle sleep animation frames (`<prefix>_0..3.png`, played ping-pong smoothly), status-bar trigger, wake-up quote, and automatic sleep after N seconds of inactivity.
 - `floatIdle` *(optional)*: Enables gentle floating hover motion during idle and walk (ideal for ghosts/spirits/flying pets).
 
 ---
@@ -125,14 +127,14 @@ Place an optional `skin.json` inside `<skin-id>/skin.json`. Every field is optio
      - Row 6 (optional): `move_down_0..3`
 2. **Slice, remove background & normalize to 256×256**:
    - Flood-fill from outer borders (`r > 235 && g > 235 && b > 235`) so interior white eyes/clothes are preserved.
-   - Crop each frame to its tight bounding box, scale to fit `236×236` with Lanczos resampling, and paste bottom-centered (`oy = 256 - h - 6`) onto a `256×256` transparent canvas.
+   - **Face-anchor / body-core alignment (recommended)**: Avoid naively centering every frame by its outer bounding box when arms, flames, or accessories swing outward — that shifts the character's head left/right and makes 4-frame animations feel jittery. Instead, align frames to a shared face/body anchor (e.g., cheeks, eyes, or torso centroid) with a uniform scale factor across frames, and leave ~6–10px bottom margin.
 3. **Calibrate eye tracking (optional)**:
    - Detect the two white eyeball regions and interior dark pupils in `idle_0.png`.
    - Paint over the pupils (+ 2px anti-aliased fringe) with the sampled eyeball color to produce `idle_0_eyes.png`.
    - Record the detected eye centers, safe travel radii, pupil size, and optional `leftClip`/`rightClip` in `skin.json` under `"eyes"`.
-4. **Design Easter-Egg Triggers & Rarity Weights**:
-   - Autonomous random activity is 90% leisurely walking and 10% weighted Easter-egg actions.
-   - Assign distinct `randomWeight` tiers (e.g., `R` = `4–5`, `SR` = `2`, `SSR` = `1`, situational-only = `0`) and bind meaningful situational triggers (`greetingActionId`, `doubleClickActionId`, `rapidClickActionId`, `shakeActionId`, `typingBurstActionId`, `careActionId`, `escapeDoneActionId`) so Easter eggs feel rewarding to discover.
+4. **Design Easter-Egg Triggers, Skits & Rarity Weights**:
+   - Autonomous idle behavior naturally blends smooth 2D wandering, screen-edge peeking, multi-step `skits`, and weighted Easter-egg actions (paced by the user's `偏好设置 → 性格活跃度` setting).
+   - Assign distinct `randomWeight` tiers (e.g., `R` = `4–5`, `SR` = `2`, `SSR` = `1`, situational-only = `0`), set `pingPong: true` on symmetric wave/pulse loops, and bind meaningful situational triggers (`greetingActionId`, `doubleClickActionId`, `rapidClickActionId`, `shakeActionId`, `typingBurstActionId`, `careActionId`, `escapeDoneActionId`) plus `petQuotes` / `startleQuotes` / `peekQuotes` / `skits`.
 5. **Write `skin.json` & Run a Persona / Dialogue Check**:
    - **Time-awareness**: Never put time-of-day phrases (like "早安" / "不错的早晨" / "晚安") in static `quotes`, `action1Quote`, or `action2Quote`. Use `timeGreetings` (`morning` / `afternoon` / `evening` / `night`) for time-specific greetings so they stay natural at any hour.
    - **Bubble fit (length check)**: Keep every quote crisp and concise — **≤ 14 Chinese characters** recommended so it fits cleanly on a single line inside the speech bubble (although the bubble supports automatic 2-line wrapping as a safety net, single-line punchy dialogue looks sharpest).
