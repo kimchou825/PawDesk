@@ -2410,6 +2410,105 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
     }
 
+    private func rotateCGImage(_ src: CGImage, degrees: CGFloat) -> CGImage? {
+        let w = CGFloat(src.width)
+        let h = CGFloat(src.height)
+        let dim = Int(ceil(hypot(w, h)))
+        guard dim > 0,
+              let ctx = CGContext(
+                data: nil,
+                width: dim,
+                height: dim,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else {
+            return nil
+        }
+        ctx.setFillColor(CGColor(red: 0.5, green: 0.5, blue: 0.5, alpha: 1.0))
+        ctx.fill(CGRect(x: 0, y: 0, width: dim, height: dim))
+        ctx.translateBy(x: CGFloat(dim) / 2.0, y: CGFloat(dim) / 2.0)
+        ctx.rotate(by: degrees * .pi / 180.0)
+        ctx.draw(src, in: CGRect(x: -w / 2.0, y: -h / 2.0, width: w, height: h))
+        return ctx.makeImage()
+    }
+
+    private func cropCGImage(_ src: CGImage, appKitRect: CGRect, in screenFrame: CGRect) -> (CGImage, CGRect)? {
+        let clamped = appKitRect.intersection(screenFrame)
+        guard !clamped.isNull, clamped.width >= 32, clamped.height >= 32 else { return nil }
+        let cgW = CGFloat(src.width)
+        let cgH = CGFloat(src.height)
+        let nx0 = (clamped.minX - screenFrame.minX) / screenFrame.width
+        let nx1 = (clamped.maxX - screenFrame.minX) / screenFrame.width
+        let nyBottom = (clamped.minY - screenFrame.minY) / screenFrame.height
+        let nyTop = (clamped.maxY - screenFrame.minY) / screenFrame.height
+        let px = max(0, floor(nx0 * cgW))
+        let py = max(0, floor((1.0 - nyTop) * cgH))
+        let pw = min(cgW - px, ceil((nx1 - nx0) * cgW))
+        let ph = min(cgH - py, ceil((nyTop - nyBottom) * cgH))
+        guard pw >= 16, ph >= 16,
+              let cropped = src.cropping(to: CGRect(x: px, y: py, width: pw, height: ph)) else {
+            return nil
+        }
+        return (cropped, clamped)
+    }
+
+    private func detectTextRectsRotated(cgImg: CGImage, screenFrame: CGRect, degrees: CGFloat) -> [CGRect] {
+        guard let rotated = rotateCGImage(cgImg, degrees: degrees) else { return [] }
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        req.usesLanguageCorrection = false
+        req.recognitionLanguages = ["zh-Hans", "en-US"]
+        req.minimumTextHeight = 0.008
+
+        let handler = VNImageRequestHandler(cgImage: rotated, options: [:])
+        do {
+            try handler.perform([req])
+        } catch {
+            return []
+        }
+        guard let obs = req.results, !obs.isEmpty else { return [] }
+
+        let w = CGFloat(cgImg.width)
+        let h = CGFloat(cgImg.height)
+        let dim = CGFloat(rotated.width)
+        let invTheta = -degrees * .pi / 180.0
+        let cosT = cos(invTheta)
+        let sinT = sin(invTheta)
+
+        return obs.compactMap { o -> CGRect? in
+            let b = o.boundingBox
+            let corners = [
+                CGPoint(x: b.minX, y: b.minY),
+                CGPoint(x: b.maxX, y: b.minY),
+                CGPoint(x: b.maxX, y: b.maxY),
+                CGPoint(x: b.minX, y: b.maxY)
+            ]
+            var minNX: CGFloat = 1, maxNX: CGFloat = 0
+            var minNY: CGFloat = 1, maxNY: CGFloat = 0
+            for c in corners {
+                let rx = c.x * dim - dim / 2.0
+                let ry = c.y * dim - dim / 2.0
+                let sx = rx * cosT - ry * sinT + w / 2.0
+                let sy = rx * sinT + ry * cosT + h / 2.0
+                let nx = max(0, min(1, sx / w))
+                let ny = max(0, min(1, sy / h))
+                minNX = min(minNX, nx)
+                maxNX = max(maxNX, nx)
+                minNY = min(minNY, ny)
+                maxNY = max(maxNY, ny)
+            }
+            guard maxNX > minNX && maxNY > minNY else { return nil }
+            return CGRect(
+                x: screenFrame.minX + minNX * screenFrame.width,
+                y: screenFrame.minY + minNY * screenFrame.height,
+                width: (maxNX - minNX) * screenFrame.width,
+                height: (maxNY - minNY) * screenFrame.height
+            ).insetBy(dx: -8, dy: -6)
+        }
+    }
+
     private func detectTextRectsInAppKit(cgImg: CGImage, screenFrame: CGRect) -> [CGRect] {
         let req = VNRecognizeTextRequest()
         // .accurate is required for Chinese (zh-Hans) recognition on macOS Vision!
@@ -2444,6 +2543,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let targetDisplayID = displayID(for: screen)
         let winFrame = window.frame
         let winNum = CGWindowID(window.windowNumber)
+        let mirrorWinNum = mirrorWindow != nil ? CGWindowID(mirrorWindow.windowNumber) : 0
         let curPetSize = petSize
         isCheckingText = true
 
@@ -2465,7 +2565,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 return
             }
 
-            let excluded = content.windows.filter { $0.windowID == winNum }
+            let excluded = content.windows.filter { $0.windowID == winNum || (mirrorWinNum != 0 && $0.windowID == mirrorWinNum) }
             let filter = SCContentFilter(display: display, excludingWindows: excluded)
 
             let cfg = SCStreamConfiguration()
@@ -2477,8 +2577,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 return
             }
 
-            let textRects = self.detectTextRectsInAppKit(cgImg: cgImg, screenFrame: sFrame)
-            guard !textRects.isEmpty else { return }
+            var textRects = self.detectTextRectsInAppKit(cgImg: cgImg, screenFrame: sFrame)
 
             func overlapArea(at appKitOrigin: NSPoint) -> CGFloat {
                 let body = CGRect(
@@ -2497,7 +2596,28 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 return area
             }
 
-            let curOverlap = overlapArea(at: winFrame.origin)
+            var curOverlap = overlapArea(at: winFrame.origin)
+            // Fallback for diagonal/tilted text (e.g. 45°-65° chart labels): check a small local crop at ±45° first
+            if curOverlap <= 30 {
+                let petCenter = CGPoint(x: winFrame.midX, y: winFrame.minY + 6 + curPetSize * 0.44)
+                let probeRect = CGRect(x: petCenter.x - 160, y: petCenter.y - 160, width: 320, height: 320)
+                if let (probeCG, probeAppKit) = self.cropCGImage(cgImg, appKitRect: probeRect, in: sFrame) {
+                    let tiltedLocal = self.detectTextRectsRotated(cgImg: probeCG, screenFrame: probeAppKit, degrees: -45)
+                        + self.detectTextRectsRotated(cgImg: probeCG, screenFrame: probeAppKit, degrees: 45)
+                    if !tiltedLocal.isEmpty {
+                        textRects.append(contentsOf: tiltedLocal)
+                        curOverlap = overlapArea(at: winFrame.origin)
+                        // If tilted text is indeed under the pet, scan a wider 900x900 neighborhood so we don't step onto adjacent tilted labels
+                        if curOverlap > 30 {
+                            let wideRect = CGRect(x: petCenter.x - 450, y: petCenter.y - 450, width: 900, height: 900)
+                            if let (wideCG, wideAppKit) = self.cropCGImage(cgImg, appKitRect: wideRect, in: sFrame) {
+                                textRects.append(contentsOf: self.detectTextRectsRotated(cgImg: wideCG, screenFrame: wideAppKit, degrees: -45))
+                                textRects.append(contentsOf: self.detectTextRectsRotated(cgImg: wideCG, screenFrame: wideAppKit, degrees: 45))
+                            }
+                        }
+                    }
+                }
+            }
             guard curOverlap > 30 else { return }
 
             // Search 2D grid around current position for the nearest spot with ZERO text overlap
