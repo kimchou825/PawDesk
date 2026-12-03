@@ -849,6 +849,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     let githubRepo = "kimchou825/PawDesk"
     var isCheckingUpdate: Bool = false
+    let aiMonitor = AIAgentMonitor()
+    private var aiMonitorPanelController: AIMonitorPanelController?
 
     var currentVersion: String {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
@@ -866,6 +868,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         petView.eyeConfig = availableSkins.first(where: { $0.id == currentSkinID })?.config?.eyes
         setupStatusBar()
         setupKeyboardMonitor()
+        setupAIMonitor()
         startLoop()
         playLaunchGreeting(duration: 3.0)
         // Silent background update check 3 seconds after launch
@@ -1028,6 +1031,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         saveDailyStats()
+        aiMonitor.stop()
     }
 
     private func onUserKeyPress() {
@@ -1487,6 +1491,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         let reminderMenu = NSMenu()
+        reminderMenu.identifier = NSUserInterfaceItemIdentifier("reminderMenu")
         reminderMenu.delegate = self
         populateReminderMenu(reminderMenu)
         let reminderItem = menuItem("计时提醒", symbol: "timer")
@@ -1531,6 +1536,20 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(menuItem("今日战绩", symbol: "chart.bar", action: #selector(showDailyStats)))
 
+        let aiMenu = NSMenu()
+        aiMenu.identifier = NSUserInterfaceItemIdentifier("aiMonitorMenu")
+        aiMenu.delegate = self
+        populateAIMonitorMenu(aiMenu)
+        let runCount = aiMonitor.snapshot.totalRunningCount
+        let aiTitle = runCount > 0 ? "AI 助手（\(runCount) 个运行中）" : "AI 助手监控"
+        let aiItem = menuItem(aiTitle, symbol: "bolt.horizontal.circle")
+        aiItem.identifier = NSUserInterfaceItemIdentifier("aiMonitorRootItem")
+        aiItem.submenu = aiMenu
+        menu.addItem(aiItem)
+
+        menu.identifier = NSUserInterfaceItemIdentifier("rootMenu")
+        menu.delegate = self
+
         if eventTap == nil {
             menu.addItem(menuItem("未获键盘权限（点此去「输入监控」授权）", symbol: "exclamationmark.triangle", action: #selector(openInputMonitoringSettings)))
         }
@@ -1564,7 +1583,135 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        populateReminderMenu(menu)
+        let id = menu.identifier?.rawValue ?? ""
+        if id == "aiMonitorMenu" {
+            populateAIMonitorMenu(menu)
+        } else if id == "rootMenu" {
+            if let aiItem = menu.items.first(where: { $0.identifier?.rawValue == "aiMonitorRootItem" }) {
+                let runCount = aiMonitor.snapshot.totalRunningCount
+                aiItem.title = runCount > 0 ? "AI 助手（\(runCount) 个运行中）" : "AI 助手监控"
+            }
+        } else {
+            populateReminderMenu(menu)
+        }
+    }
+
+    private func setupAIMonitor() {
+        aiMonitor.onSnapshotChanged = { [weak self] snapshot in
+            guard let self = self else { return }
+            self.aiMonitorPanelController?.update(snapshot: snapshot)
+        }
+        aiMonitor.onSessionCompleted = { [weak self] provider, title in
+            guard let self = self, self.aiMonitor.alertsEnabled else { return }
+            if self.state == .sleep {
+                self.setState(.idle)
+                self.scheduleNextIdleSwitch()
+            }
+            let shortTitle = title.count > 12 ? String(title.prefix(12)) + "…" : title
+            let msg: String
+            if shortTitle.isEmpty {
+                msg = "\(provider.displayName) 任务跑完啦 ✅"
+            } else {
+                msg = "\(provider.displayName)「\(shortTitle)」完工 ✅"
+            }
+            self.showBubble(msg, duration: 5.5)
+        }
+        aiMonitor.onLowQuotaWarning = { [weak self] provider, bucket in
+            guard let self = self, self.aiMonitor.alertsEnabled else { return }
+            let pct = Int(bucket.remainingPercent.rounded())
+            self.showBubble("⚠️ \(provider.displayName) \(bucket.shortLabel)只剩 \(pct)%", duration: 6.0)
+        }
+        aiMonitor.start()
+    }
+
+    private func populateAIMonitorMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let snap = aiMonitor.snapshot
+
+        let openItem = menuItem("打开 AI 额度与会话面板…", symbol: "macwindow", action: #selector(showAIMonitorPanel))
+        openItem.target = self
+        menu.addItem(openItem)
+        menu.addItem(.separator())
+
+        if !snap.hasAnyInstalled {
+            let empty = menuItem("未检测到 Codex / Antigravity（点击查看配置）", symbol: "info.circle", action: #selector(showAIMonitorPanel))
+            empty.target = self
+            menu.addItem(empty)
+        } else {
+            if snap.codex.isInstalled {
+                let cCount = snap.codex.runningSessions.count
+                let stateTxt = cCount > 0 ? "运行中 (\(cCount))" : "空闲"
+                let quotaTxt = snap.codex.compactQuotaSummary
+                let line = quotaTxt.isEmpty ? "Codex · \(stateTxt)" : "Codex · \(stateTxt) · \(quotaTxt)"
+                let item = menuItem(line, symbol: cCount > 0 ? "circle.fill" : "circle")
+                item.isEnabled = false
+                menu.addItem(item)
+            }
+            if snap.antigravity.isInstalled {
+                let aCount = snap.antigravity.runningSessions.count
+                let stateTxt = aCount > 0 ? "运行中 (\(aCount))" : "空闲"
+                let quotaTxt = snap.antigravity.compactQuotaSummary
+                let line = quotaTxt.isEmpty ? "Antigravity · \(stateTxt)" : "Antigravity · \(stateTxt) · \(quotaTxt)"
+                let item = menuItem(line, symbol: aCount > 0 ? "circle.fill" : "circle")
+                item.isEnabled = false
+                menu.addItem(item)
+            }
+        }
+
+        menu.addItem(.separator())
+        let refreshItem = menuItem(snap.antigravity.isRefreshingQuota ? "正在刷新额度与会话…" : "立即刷新额度与会话", symbol: "arrow.clockwise", action: #selector(refreshAIMonitorNow))
+        refreshItem.target = self
+        refreshItem.isEnabled = !snap.antigravity.isRefreshingQuota
+        menu.addItem(refreshItem)
+
+        let alertsItem = menuItem("完工与低额度桌宠提醒", symbol: "bell", action: #selector(toggleAIMonitorAlerts))
+        alertsItem.target = self
+        alertsItem.state = aiMonitor.alertsEnabled ? .on : .off
+        menu.addItem(alertsItem)
+
+        if snap.antigravity.isInstalled {
+            let hookInstalled = (snap.antigravity.hookStatus == .installed)
+            let hookTitle = hookInstalled ? "Antigravity 实时 Hook：已接入（点此卸载）" : "一键接入 Antigravity 实时会话 Hook"
+            let hookItem = menuItem(hookTitle, symbol: hookInstalled ? "checkmark.circle" : "link.badge.plus", action: #selector(toggleAntigravityHookFromMenu))
+            hookItem.target = self
+            menu.addItem(hookItem)
+        }
+    }
+
+    @objc func showAIMonitorPanel() {
+        if aiMonitorPanelController == nil {
+            aiMonitorPanelController = AIMonitorPanelController(
+                monitor: aiMonitor,
+                hideInScreenShare: { [weak self] in self?.hideInScreenShare ?? true },
+                onToast: { [weak self] msg in
+                    self?.showBubble(msg, duration: 2.8)
+                }
+            )
+        }
+        aiMonitorPanelController?.showPanel()
+        aiMonitor.refreshNow(includeQuota: true)
+    }
+
+    @objc func refreshAIMonitorNow() {
+        aiMonitor.refreshNow(includeQuota: true)
+        showBubble("正在刷新 AI 状态与额度…", duration: 1.8)
+    }
+
+    @objc func toggleAIMonitorAlerts() {
+        aiMonitor.alertsEnabled.toggle()
+        showBubble(aiMonitor.alertsEnabled ? "已开启 AI 完工与低额度提醒 🔔" : "已关闭 AI 桌宠提醒", duration: 2.2)
+        aiMonitorPanelController?.update(snapshot: aiMonitor.snapshot)
+    }
+
+    @objc func toggleAntigravityHookFromMenu() {
+        if aiMonitor.snapshot.antigravity.hookStatus == .installed {
+            let res = aiMonitor.uninstallAntigravityHook()
+            showBubble(res.ok ? "已卸载 Antigravity 实时 Hook" : "卸载失败：\(res.message)", duration: 2.6)
+        } else {
+            let res = aiMonitor.installAntigravityHook()
+            showBubble(res.ok ? "Antigravity 实时会话已接入 ✅" : "接入失败：\(res.message)", duration: 3.0)
+        }
+        aiMonitor.refreshNow(includeQuota: false)
     }
 
     private func populateReminderMenu(_ menu: NSMenu) {
@@ -2150,6 +2297,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         window?.sharingType = sharing
         mirrorWindow?.sharingType = sharing
         reminderBannerPanel?.sharingType = sharing
+        aiMonitorPanelController?.applyScreenSharePrivacy(hideInScreenShare)
     }
 
     @objc func toggleHideInScreenShare() {
@@ -4195,6 +4343,2022 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         return Double(edgeCount) / Double(max(1, total))
     }
+}
+
+// MARK: - AI Agent Monitor (Codex & Antigravity)
+
+enum AIProviderKind: String, CaseIterable {
+    case codex
+    case antigravity
+
+    var displayName: String {
+        switch self {
+        case .codex: return "Codex"
+        case .antigravity: return "Antigravity"
+        }
+    }
+}
+
+struct AIQuotaBucket {
+    let id: String
+    let groupName: String
+    let label: String
+    let shortLabel: String
+    let remainingPercent: Double
+    let resetAt: Date?
+    let isUnusedWindow: Bool
+
+    var isWindowExpired: Bool {
+        guard let r = resetAt else { return false }
+        return r <= Date()
+    }
+}
+
+struct AIRunningSession {
+    let provider: AIProviderKind
+    let id: String
+    let title: String
+    let workspace: String
+    let model: String
+    let phase: String
+    let sourceTag: String
+    let startedAt: Date
+    let updatedAt: Date
+}
+
+struct AIRecentCompleted {
+    let provider: AIProviderKind
+    let id: String
+    let title: String
+    let completedAt: Date
+}
+
+enum AgyCLIStatus: Equatable {
+    case notInstalled
+    case ready(path: String, version: String?)
+    case notLoggedIn(path: String)
+    case error(path: String, message: String)
+
+    var binaryPath: String? {
+        switch self {
+        case .notInstalled: return nil
+        case .ready(let p, _), .notLoggedIn(let p), .error(let p, _): return p
+        }
+    }
+}
+
+enum AgyHookStatus: Equatable {
+    case installed
+    case notInstalled
+    case invalidHooksJson(String)
+}
+
+struct CodexSnapshot {
+    var hasApp: Bool = false
+    var cliPath: String? = nil
+    var hasDataDir: Bool = false
+    var isProcessRunning: Bool = false
+    var planType: String? = nil
+    var creditsText: String? = nil
+    var buckets: [AIQuotaBucket] = []
+    var quotaRecordedAt: Date? = nil
+    var runningSessions: [AIRunningSession] = []
+    var lastCompleted: AIRecentCompleted? = nil
+
+    var isInstalled: Bool { hasApp || cliPath != nil || hasDataDir }
+
+    var compactQuotaSummary: String {
+        guard let first = buckets.first else { return "" }
+        if first.isWindowExpired { return "额度窗口已刷新" }
+        let pct = Int(first.remainingPercent.rounded())
+        return "\(first.shortLabel)剩 \(pct)%"
+    }
+}
+
+struct AntigravitySnapshot {
+    var hasApp: Bool = false
+    var hasDataDir: Bool = false
+    var cliStatus: AgyCLIStatus = .notInstalled
+    var hookStatus: AgyHookStatus = .notInstalled
+    var isProcessRunning: Bool = false
+    var buckets: [AIQuotaBucket] = []
+    var quotaUpdatedAt: Date? = nil
+    var isRefreshingQuota: Bool = false
+    var quotaError: String? = nil
+    var runningSessions: [AIRunningSession] = []
+    var lastCompleted: AIRecentCompleted? = nil
+
+    var isInstalled: Bool { hasApp || hasDataDir || cliStatus != .notInstalled }
+
+    var compactQuotaSummary: String {
+        if isRefreshingQuota && buckets.isEmpty { return "查询额度中…" }
+        if case .notInstalled = cliStatus { return "需装 agy CLI 查额度" }
+        if case .notLoggedIn = cliStatus { return "agy 未登录" }
+        let geminiBuckets = buckets.filter { $0.groupName.lowercased().contains("gemini") }
+        let picked = geminiBuckets.isEmpty ? Array(buckets.prefix(2)) : Array(geminiBuckets.prefix(2))
+        guard !picked.isEmpty else { return "" }
+        return picked.map { "\($0.shortLabel) \(Int($0.remainingPercent.rounded()))%" }.joined(separator: " · ")
+    }
+}
+
+struct AIMonitorSnapshot {
+    var codex: CodexSnapshot = CodexSnapshot()
+    var antigravity: AntigravitySnapshot = AntigravitySnapshot()
+    var lastCheckedAt: Date = Date()
+
+    var hasAnyInstalled: Bool { codex.isInstalled || antigravity.isInstalled }
+    var totalRunningCount: Int { codex.runningSessions.count + antigravity.runningSessions.count }
+}
+
+final class AIAgentMonitor {
+    static let agyInstallCommand = "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+    static let agyHookKey = "pawdesk-monitor"
+
+    private let scanQueue = DispatchQueue(label: "com.pawdesk.ai.scan", qos: .utility)
+    private let quotaQueue = DispatchQueue(label: "com.pawdesk.ai.quota", qos: .utility)
+
+    private(set) var snapshot: AIMonitorSnapshot = AIMonitorSnapshot()
+    var onSnapshotChanged: ((AIMonitorSnapshot) -> Void)?
+    var onSessionCompleted: ((AIProviderKind, String) -> Void)?
+    var onLowQuotaWarning: ((AIProviderKind, AIQuotaBucket) -> Void)?
+
+    var alertsEnabled: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: "aiMonitorAlertsEnabled") == nil { return true }
+            return UserDefaults.standard.bool(forKey: "aiMonitorAlertsEnabled")
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "aiMonitorAlertsEnabled")
+        }
+    }
+
+    private var pollTimer: Timer?
+    private var lastEnvCheckTime: Date = .distantPast
+    private var lastAgyQuotaFetchTime: Date = .distantPast
+    private var isFetchingAgyQuota: Bool = false
+    private var cachedAgyVersion: String? = nil
+    private var cachedAgyPath: String? = nil
+
+    // Cached Codex session index & rollout parses (mtime + size keyed for near-0% idle CPU)
+    private var codexIndexMTime: Date = .distantPast
+    private var codexTitleById: [String: String] = [:]
+    private struct ParsedCodexFile {
+        let mtime: Date
+        let size: UInt64
+        let sessionId: String
+        let cwd: String
+        let model: String
+        let isRunning: Bool
+        let isCompleted: Bool
+        let phase: String
+        let startedAt: Date
+        let planType: String?
+        let creditsText: String?
+        let buckets: [AIQuotaBucket]
+    }
+    private var codexFileCache: [String: ParsedCodexFile] = [:]
+
+    // Cached Antigravity quota state (shared via scanQueue / quotaQueue handoff on main)
+    private var cachedAgyBuckets: [AIQuotaBucket] = []
+    private var cachedAgyQuotaUpdatedAt: Date? = nil
+    private var cachedAgyQuotaError: String? = nil
+    private var cachedAgyAuthMissing: Bool = false
+    private var hasCompletedInitialScan: Bool = false
+
+    // Completion & low-quota dedup state
+    private var prevRunningCodex: [String: (title: String, firstSeen: Date)] = [:]
+    private var prevRunningAgy: [String: (title: String, firstSeen: Date)] = [:]
+    private var warnedQuotaKeys: Set<String> = []
+
+    // MARK: - Paths
+
+    static var appSupportDir: String {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.path
+            ?? (NSHomeDirectory() + "/Library/Application Support")
+        return base + "/PawDesk"
+    }
+
+    static var sessionsStoreDir: String {
+        appSupportDir + "/agent-sessions"
+    }
+
+    static var geminiConfigDir: String {
+        NSHomeDirectory() + "/.gemini/config"
+    }
+
+    static var geminiHooksJsonPath: String {
+        geminiConfigDir + "/hooks.json"
+    }
+
+    static var geminiHookScriptPath: String {
+        geminiConfigDir + "/pawdesk-agy-hook.sh"
+    }
+
+    // MARK: - Native CLI Hook Handler (`PawDesk --agy-hook`)
+
+    static func handleAntigravityHookCLI() {
+        let inputData = FileHandle.standardInput.readDataToEndOfFile()
+        defer {
+            if let out = "{}\n".data(using: .utf8) {
+                FileHandle.standardOutput.write(out)
+            }
+        }
+        guard !inputData.isEmpty,
+              let json = try? JSONSerialization.jsonObject(with: inputData) as? [String: Any] else {
+            return
+        }
+        let rawId = (json["conversationId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let convId = rawId.isEmpty ? "default" : rawId
+        let safeId = convId.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression)
+        let eventName = (json["hookEventName"] as? String) ?? ""
+        let cwd = (json["cwd"] as? String) ?? ((json["workspacePaths"] as? [String])?.first ?? "")
+        let modelName = (json["modelName"] as? String) ?? ""
+        let lastInput = (json["lastUserInput"] as? String) ?? ""
+        let toolName = ((json["toolCall"] as? [String: Any])?["name"] as? String) ?? ""
+        let fullyIdle = (json["fullyIdle"] as? Bool) ?? true
+        let terminationReason = (json["terminationReason"] as? String) ?? ""
+
+        let nowEpoch = Date().timeIntervalSince1970
+        let fm = FileManager.default
+        try? fm.createDirectory(atPath: sessionsStoreDir, withIntermediateDirectories: true)
+        let outPath = "\(sessionsStoreDir)/agy-\(safeId).json"
+
+        var existingStartedAt = nowEpoch
+        var existingStatus = "idle"
+        if let prevData = try? Data(contentsOf: URL(fileURLWithPath: outPath)),
+           let prevObj = try? JSONSerialization.jsonObject(with: prevData) as? [String: Any] {
+            existingStatus = (prevObj["status"] as? String) ?? "idle"
+            if let prevStart = prevObj["startedAt"] as? Double, existingStatus == "running" {
+                existingStartedAt = prevStart
+            }
+        }
+
+        let status: String
+        let phase: String
+        switch eventName {
+        case "Stop":
+            if fullyIdle {
+                status = "idle"
+                phase = terminationReason == "ERROR" ? "已结束（出错）" : "已完成"
+            } else {
+                status = "running"
+                phase = "等待后台任务…"
+            }
+        case "PostToolUse":
+            status = "running"
+            phase = toolName.isEmpty ? "工具执行完" : "执行 \(toolName)"
+        case "PreInvocation":
+            status = "running"
+            phase = "思考与规划中…"
+        case "PostInvocation":
+            status = "running"
+            phase = "整理结果中…"
+        case "SessionStart":
+            status = "running"
+            phase = "会话启动中…"
+        default:
+            status = "running"
+            phase = "运行中…"
+        }
+
+        let startedAt = (status == "running" && existingStatus != "running") ? nowEpoch : existingStartedAt
+        let cleanTitle = lastInput
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let titlePreview = cleanTitle.count > 48 ? String(cleanTitle.prefix(48)) + "…" : cleanTitle
+
+        let payload: [String: Any] = [
+            "conversationId": convId,
+            "event": eventName,
+            "status": status,
+            "phase": phase,
+            "cwd": cwd,
+            "modelName": modelName,
+            "title": titlePreview,
+            "startedAt": startedAt,
+            "updatedAt": nowEpoch
+        ]
+        if let outBytes = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) {
+            try? outBytes.write(to: URL(fileURLWithPath: outPath), options: .atomic)
+        }
+    }
+
+    // MARK: - Lifecycle
+
+    func start() {
+        stop()
+        // Self-heal hook script executable path if user already installed hook and moved PawDesk.app
+        scanQueue.async { [weak self] in
+            self?.selfHealHookScriptIfInstalled()
+        }
+        refreshNow(includeQuota: true)
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: true) { [weak self] _ in
+            self?.tickPoll()
+        }
+        if let t = pollTimer {
+            RunLoop.main.add(t, forMode: .common)
+        }
+    }
+
+    func stop() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+    }
+
+    func refreshNow(includeQuota: Bool) {
+        scanQueue.async { [weak self] in
+            self?.performScan(forceEnvCheck: true, triggerAgyQuota: includeQuota)
+        }
+    }
+
+    private func tickPoll() {
+        let now = Date()
+        let hasAny = snapshot.hasAnyInstalled
+        // If neither Codex nor Antigravity is installed, sleep quietly and only re-check environment every 60s
+        if !hasAny && now.timeIntervalSince(lastEnvCheckTime) < 60.0 {
+            return
+        }
+        let shouldCheckEnv = now.timeIntervalSince(lastEnvCheckTime) >= 60.0
+        let shouldFetchAgyQuota = snapshot.antigravity.cliStatus.binaryPath != nil
+            && !isFetchingAgyQuota
+            && now.timeIntervalSince(lastAgyQuotaFetchTime) >= 300.0
+
+        scanQueue.async { [weak self] in
+            self?.performScan(forceEnvCheck: shouldCheckEnv, triggerAgyQuota: shouldFetchAgyQuota)
+        }
+    }
+
+    // MARK: - Hook Installation / Uninstallation
+
+    func installAntigravityHook() -> (ok: Bool, message: String) {
+        let fm = FileManager.default
+        let configDir = Self.geminiConfigDir
+        let hooksPath = Self.geminiHooksJsonPath
+        let scriptPath = Self.geminiHookScriptPath
+
+        do {
+            try fm.createDirectory(atPath: configDir, withIntermediateDirectories: true)
+            try fm.createDirectory(atPath: Self.sessionsStoreDir, withIntermediateDirectories: true)
+        } catch {
+            return (false, "无法创建配置目录：\(error.localizedDescription)")
+        }
+
+        // 1. Write executable wrapper script (points to current PawDesk binary + /Applications fallback)
+        if let err = writeHookWrapperScript(to: scriptPath) {
+            return (false, err)
+        }
+
+        // 2. Safely merge into ~/.gemini/config/hooks.json without touching any existing hooks
+        var rootDict: [String: Any] = [:]
+        if fm.fileExists(atPath: hooksPath) {
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: hooksPath)) else {
+                return (false, "无法读取现有的 hooks.json")
+            }
+            if !data.isEmpty {
+                guard let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    return (false, "现有 hooks.json 格式异常，为避免覆盖已取消写入")
+                }
+                rootDict = parsed
+            }
+        }
+
+        let handler: [String: Any] = [
+            "type": "command",
+            "command": "./pawdesk-agy-hook.sh",
+            "timeout": 5
+        ]
+        // Note: intentionally omits PreToolUse so user's Antigravity tool permission prompts are NEVER altered!
+        let monitorSpec: [String: Any] = [
+            "enabled": true,
+            "SessionStart": [handler],
+            "PreInvocation": [handler],
+            "PostToolUse": [
+                [
+                    "matcher": "*",
+                    "hooks": [handler]
+                ]
+            ],
+            "PostInvocation": [handler],
+            "Stop": [handler]
+        ]
+        rootDict[Self.agyHookKey] = monitorSpec
+
+        do {
+            let outData = try JSONSerialization.data(withJSONObject: rootDict, options: [.prettyPrinted, .sortedKeys])
+            try outData.write(to: URL(fileURLWithPath: hooksPath), options: .atomic)
+            return (true, "已接入 Antigravity 全局实时会话 Hook")
+        } catch {
+            return (false, "写入 hooks.json 失败：\(error.localizedDescription)")
+        }
+    }
+
+    func uninstallAntigravityHook() -> (ok: Bool, message: String) {
+        let fm = FileManager.default
+        let hooksPath = Self.geminiHooksJsonPath
+        let scriptPath = Self.geminiHookScriptPath
+
+        if fm.fileExists(atPath: hooksPath),
+           let data = try? Data(contentsOf: URL(fileURLWithPath: hooksPath)),
+           !data.isEmpty,
+           var rootDict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            rootDict.removeValue(forKey: Self.agyHookKey)
+            do {
+                let outData = try JSONSerialization.data(withJSONObject: rootDict, options: [.prettyPrinted, .sortedKeys])
+                try outData.write(to: URL(fileURLWithPath: hooksPath), options: .atomic)
+            } catch {
+                return (false, "更新 hooks.json 失败：\(error.localizedDescription)")
+            }
+        }
+        try? fm.removeItem(atPath: scriptPath)
+        if let files = try? fm.contentsOfDirectory(atPath: Self.sessionsStoreDir) {
+            for f in files where f.hasPrefix("agy-") && f.hasSuffix(".json") {
+                try? fm.removeItem(atPath: "\(Self.sessionsStoreDir)/\(f)")
+            }
+        }
+        return (true, "已卸载 Antigravity 实时 Hook")
+    }
+
+    private func writeHookWrapperScript(to scriptPath: String) -> String? {
+        let binPath = Bundle.main.executablePath ?? CommandLine.arguments.first ?? "/Applications/PawDesk.app/Contents/MacOS/PawDesk"
+        let escapedBin = binPath.replacingOccurrences(of: "'", with: "'\\''")
+        let script = """
+        #!/bin/sh
+        # Managed by PawDesk AI Agent Monitor
+        BIN='\(escapedBin)'
+        if [ -x "$BIN" ]; then
+          exec "$BIN" --agy-hook
+        elif [ -x "/Applications/PawDesk.app/Contents/MacOS/PawDesk" ]; then
+          exec "/Applications/PawDesk.app/Contents/MacOS/PawDesk" --agy-hook
+        else
+          printf '{}\\n'
+          exit 0
+        fi
+        """
+        do {
+            try script.write(toFile: scriptPath, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptPath)
+            return nil
+        } catch {
+            return "无法写入 Hook 脚本：\(error.localizedDescription)"
+        }
+    }
+
+    private func selfHealHookScriptIfInstalled() {
+        if checkAntigravityHookStatus() == .installed {
+            _ = writeHookWrapperScript(to: Self.geminiHookScriptPath)
+        }
+    }
+
+    // MARK: - Core Scanning (Runs on scanQueue)
+
+    private func performScan(forceEnvCheck: Bool, triggerAgyQuota: Bool) {
+        let now = Date()
+        if forceEnvCheck {
+            lastEnvCheckTime = now
+        }
+
+        let runningApps = NSWorkspace.shared.runningApplications
+        let runningNames = runningApps.compactMap { ($0.localizedName ?? "") + " " + ($0.bundleIdentifier ?? "") }
+
+        let codexSnap = scanCodex(runningAppNames: runningNames, now: now)
+        let agySnap = scanAntigravity(runningAppNames: runningNames, forceEnvCheck: forceEnvCheck, now: now)
+
+        let combined = AIMonitorSnapshot(codex: codexSnap, antigravity: agySnap, lastCheckedAt: now)
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            let completedEvents = self.detectCompletionsAndUpdatePrev(newSnap: combined)
+            self.snapshot = combined
+            self.onSnapshotChanged?(combined)
+
+            if self.hasCompletedInitialScan {
+                for (provider, title) in completedEvents {
+                    self.onSessionCompleted?(provider, title)
+                    // Debounced quota refresh after an Antigravity turn completes
+                    if provider == .antigravity,
+                       combined.antigravity.cliStatus.binaryPath != nil,
+                       !self.isFetchingAgyQuota,
+                       Date().timeIntervalSince(self.lastAgyQuotaFetchTime) >= 35.0 {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
+                            self?.fetchAntigravityQuotaAsync()
+                        }
+                    }
+                }
+                self.checkLowQuotaWarnings(for: combined)
+            } else {
+                self.hasCompletedInitialScan = true
+            }
+
+            if triggerAgyQuota, combined.antigravity.cliStatus.binaryPath != nil {
+                self.fetchAntigravityQuotaAsync()
+            }
+        }
+    }
+
+    private func detectCompletionsAndUpdatePrev(newSnap: AIMonitorSnapshot) -> [(AIProviderKind, String)] {
+        var finished: [(AIProviderKind, String)] = []
+        let now = Date()
+
+        // Codex transitions
+        let curCodexIds = Set(newSnap.codex.runningSessions.map { $0.id })
+        for (id, info) in prevRunningCodex where !curCodexIds.contains(id) {
+            if now.timeIntervalSince(info.firstSeen) >= 4.0 {
+                finished.append((.codex, info.title))
+            }
+        }
+        var nextCodex: [String: (title: String, firstSeen: Date)] = [:]
+        for s in newSnap.codex.runningSessions {
+            nextCodex[s.id] = (s.title, prevRunningCodex[s.id]?.firstSeen ?? s.startedAt)
+        }
+        prevRunningCodex = nextCodex
+
+        // Antigravity transitions
+        let curAgyIds = Set(newSnap.antigravity.runningSessions.map { $0.id })
+        for (id, info) in prevRunningAgy where !curAgyIds.contains(id) {
+            if now.timeIntervalSince(info.firstSeen) >= 4.0 {
+                finished.append((.antigravity, info.title))
+            }
+        }
+        var nextAgy: [String: (title: String, firstSeen: Date)] = [:]
+        for s in newSnap.antigravity.runningSessions {
+            nextAgy[s.id] = (s.title, prevRunningAgy[s.id]?.firstSeen ?? s.startedAt)
+        }
+        prevRunningAgy = nextAgy
+
+        return finished
+    }
+
+    private func checkLowQuotaWarnings(for snap: AIMonitorSnapshot) {
+        let pairs: [(AIProviderKind, [AIQuotaBucket])] = [
+            (.codex, snap.codex.buckets),
+            (.antigravity, snap.antigravity.buckets)
+        ]
+        for (provider, buckets) in pairs {
+            for b in buckets {
+                guard !b.isUnusedWindow, !b.isWindowExpired, b.remainingPercent < 15.0 else { continue }
+                let resetKey = b.resetAt.map { String(Int($0.timeIntervalSince1970)) } ?? "none"
+                let dedupKey = "\(provider.rawValue):\(b.id):\(resetKey)"
+                if !warnedQuotaKeys.contains(dedupKey) {
+                    warnedQuotaKeys.insert(dedupKey)
+                    onLowQuotaWarning?(provider, b)
+                }
+            }
+        }
+    }
+
+    // MARK: - Codex Scanner
+
+    private func resolveBinary(_ name: String, extraCandidates: [String]) -> String? {
+        let fm = FileManager.default
+        var candidates = extraCandidates
+        if let envPath = ProcessInfo.processInfo.environment["PATH"] {
+            for dir in envPath.split(separator: ":") {
+                candidates.append(String(dir) + "/" + name)
+            }
+        }
+        var seen = Set<String>()
+        for path in candidates {
+            let expanded = (path as NSString).expandingTildeInPath
+            if seen.contains(expanded) { continue }
+            seen.insert(expanded)
+            if fm.isExecutableFile(atPath: expanded) {
+                return expanded
+            }
+        }
+        return nil
+    }
+
+    private func scanCodex(runningAppNames: [String], now: Date) -> CodexSnapshot {
+        let fm = FileManager.default
+        let home = NSHomeDirectory()
+        let codexDir = home + "/.codex"
+
+        var snap = CodexSnapshot()
+        snap.hasApp = fm.fileExists(atPath: "/Applications/Codex.app")
+            || fm.fileExists(atPath: home + "/Applications/Codex.app")
+        snap.cliPath = resolveBinary("codex", extraCandidates: [
+            "/opt/homebrew/bin/codex",
+            "/usr/local/bin/codex",
+            home + "/.local/bin/codex",
+            home + "/.npm-global/bin/codex",
+            home + "/.volta/bin/codex"
+        ])
+        snap.hasDataDir = fm.fileExists(atPath: codexDir)
+        snap.isProcessRunning = runningAppNames.contains { $0.localizedCaseInsensitiveContains("codex") }
+
+        guard snap.hasDataDir else { return snap }
+
+        loadCodexSessionIndexIfNeeded(path: codexDir + "/session_index.jsonl")
+
+        let sessionsRoot = codexDir + "/sessions"
+        let recentFiles = findRecentCodexRolloutFiles(root: sessionsRoot, limit: 12)
+        guard !recentFiles.isEmpty else { return snap }
+
+        var running: [AIRunningSession] = []
+        var latestCompleted: AIRecentCompleted? = nil
+        var foundQuota = false
+
+        for entry in recentFiles {
+            guard let parsed = parseCodexRolloutCached(path: entry.path, mtime: entry.mtime, size: entry.size) else {
+                continue
+            }
+            if !foundQuota && !parsed.buckets.isEmpty {
+                snap.buckets = parsed.buckets
+                snap.planType = parsed.planType
+                snap.creditsText = parsed.creditsText
+                snap.quotaRecordedAt = parsed.mtime
+                foundQuota = true
+            }
+            let title = codexTitleById[parsed.sessionId]
+                ?? (parsed.cwd.isEmpty ? "Codex 会话" : (parsed.cwd as NSString).lastPathComponent)
+            let workspace = parsed.cwd.isEmpty ? "" : (parsed.cwd as NSString).lastPathComponent
+
+            if parsed.isRunning && now.timeIntervalSince(parsed.mtime) <= 300.0 {
+                running.append(AIRunningSession(
+                    provider: .codex,
+                    id: parsed.sessionId,
+                    title: title,
+                    workspace: workspace,
+                    model: parsed.model,
+                    phase: parsed.phase,
+                    sourceTag: "会话日志",
+                    startedAt: parsed.startedAt,
+                    updatedAt: parsed.mtime
+                ))
+            } else if parsed.isCompleted {
+                if latestCompleted == nil || parsed.mtime > latestCompleted!.completedAt {
+                    latestCompleted = AIRecentCompleted(
+                        provider: .codex,
+                        id: parsed.sessionId,
+                        title: title,
+                        completedAt: parsed.mtime
+                    )
+                }
+            }
+        }
+
+        snap.runningSessions = running.sorted { $0.updatedAt > $1.updatedAt }
+        snap.lastCompleted = latestCompleted
+        return snap
+    }
+
+    private func loadCodexSessionIndexIfNeeded(path: String) {
+        let fm = FileManager.default
+        guard let attrs = try? fm.attributesOfItem(atPath: path),
+              let mtime = attrs[.modificationDate] as? Date,
+              mtime != codexIndexMTime else {
+            return
+        }
+        codexIndexMTime = mtime
+        guard let content = try? String(contentsOfFile: path, encoding: .utf8) else { return }
+        var map: [String: String] = [:]
+        for line in content.split(separator: "\n") {
+            guard let data = line.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let id = obj["id"] as? String,
+                  let name = obj["thread_name"] as? String, !name.isEmpty else { continue }
+            map[id] = name
+        }
+        codexTitleById = map
+    }
+
+    private func findRecentCodexRolloutFiles(root: String, limit: Int) -> [(path: String, mtime: Date, size: UInt64)] {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: root) else { return [] }
+        // Fast hierarchical walk: only inspect latest 2 years -> latest 2 months -> latest 6 days
+        let years = ((try? fm.contentsOfDirectory(atPath: root)) ?? []).filter { $0.count == 4 && Int($0) != nil }.sorted(by: >).prefix(2)
+        var collected: [(path: String, mtime: Date, size: UInt64)] = []
+        for y in years {
+            let yDir = "\(root)/\(y)"
+            let months = ((try? fm.contentsOfDirectory(atPath: yDir)) ?? []).filter { Int($0) != nil }.sorted(by: >).prefix(3)
+            for m in months {
+                let mDir = "\(yDir)/\(m)"
+                let days = ((try? fm.contentsOfDirectory(atPath: mDir)) ?? []).filter { Int($0) != nil }.sorted(by: >).prefix(8)
+                for d in days {
+                    let dDir = "\(mDir)/\(d)"
+                    let files = ((try? fm.contentsOfDirectory(atPath: dDir)) ?? []).filter { $0.hasSuffix(".jsonl") }
+                    for f in files {
+                        let p = "\(dDir)/\(f)"
+                        if let attrs = try? fm.attributesOfItem(atPath: p),
+                           let mt = attrs[.modificationDate] as? Date {
+                            let sz = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+                            collected.append((p, mt, sz))
+                        }
+                    }
+                    if collected.count >= limit * 2 { break }
+                }
+                if collected.count >= limit * 2 { break }
+            }
+        }
+        return Array(collected.sorted { $0.mtime > $1.mtime }.prefix(limit))
+    }
+
+    private func parseCodexRolloutCached(path: String, mtime: Date, size: UInt64) -> ParsedCodexFile? {
+        if let cached = codexFileCache[path], cached.mtime == mtime && cached.size == size {
+            return cached
+        }
+        guard let fh = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? fh.close() }
+
+        // Read head for session_meta
+        let headData = (try? fh.read(upToCount: 16_384)) ?? Data()
+        let fileName = (path as NSString).lastPathComponent
+        var sessionId = fileName
+        if let range = fileName.range(of: #"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"#, options: .regularExpression) {
+            sessionId = String(fileName[range])
+        }
+        var cwd = ""
+        var model = ""
+        var startedAt = mtime
+
+        if let headStr = String(data: headData, encoding: .utf8) {
+            for line in headStr.split(separator: "\n").prefix(6) {
+                guard let d = line.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { continue }
+                if (obj["type"] as? String) == "session_meta",
+                   let payload = obj["payload"] as? [String: Any] {
+                    if let sid = (payload["session_id"] as? String) ?? (payload["id"] as? String), !sid.isEmpty {
+                        sessionId = sid
+                    }
+                    if let c = payload["cwd"] as? String { cwd = c }
+                    if let m = payload["model"] as? String { model = m }
+                    if let ts = payload["timestamp"] as? String, let dt = Self.parseISO8601(ts) {
+                        startedAt = dt
+                    }
+                    break
+                }
+            }
+        }
+
+        // Read tail (up to 160 KB) for latest lifecycle event & rate_limits
+        let tailLen: UInt64 = 163_840
+        let offset = size > tailLen ? (size - tailLen) : 0
+        try? fh.seek(toOffset: offset)
+        let tailData = (try? fh.readToEnd()) ?? Data()
+        let tailStr = String(data: tailData, encoding: .utf8) ?? ""
+        var lines = tailStr.split(separator: "\n", omittingEmptySubsequences: true)
+        if offset > 0 && !lines.isEmpty {
+            lines.removeFirst() // Drop potentially partial first line
+        }
+
+        var lastLifecycleType: String? = nil
+        var lastLifecycleSub: String? = nil
+        var lastToolName: String = ""
+        var lastRateLimits: [String: Any]? = nil
+
+        for rawLine in lines.reversed() {
+            guard let d = rawLine.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { continue }
+            let topType = (obj["type"] as? String) ?? ""
+            let payload = obj["payload"] as? [String: Any]
+            let subType = (payload?["type"] as? String) ?? ""
+
+            if lastRateLimits == nil {
+                if let rl = payload?["rate_limits"] as? [String: Any] {
+                    lastRateLimits = rl
+                } else if let rl = obj["rate_limits"] as? [String: Any] {
+                    lastRateLimits = rl
+                }
+            }
+
+            if model.isEmpty, let m = payload?["model"] as? String, !m.isEmpty {
+                model = m
+            }
+
+            if lastLifecycleType == nil {
+                let isNoise = (topType == "token_usage_record") || (topType == "event_msg" && subType == "token_count")
+                if !isNoise && (topType == "event_msg" || topType == "response_item") {
+                    lastLifecycleType = topType
+                    lastLifecycleSub = subType
+                    if let nm = payload?["name"] as? String { lastToolName = nm }
+                }
+            }
+
+            if lastRateLimits != nil && lastLifecycleType != nil {
+                break
+            }
+        }
+
+        let terminalSubtypes: Set<String> = ["task_complete", "turn_aborted", "session_closed", "error"]
+        let isCompleted = (lastLifecycleType == "event_msg" && terminalSubtypes.contains(lastLifecycleSub ?? ""))
+        let isRunning = (lastLifecycleType != nil) && !isCompleted
+
+        let phase: String
+        if isRunning {
+            switch lastLifecycleSub ?? "" {
+            case "function_call", "custom_tool_call":
+                phase = lastToolName.isEmpty ? "执行工具中…" : "执行 \(lastToolName)"
+            case "reasoning", "agent_reasoning":
+                phase = "深度思考中…"
+            case "user_message":
+                phase = "启动任务中…"
+            case "message":
+                phase = "输出回复中…"
+            default:
+                phase = "运行中…"
+            }
+        } else {
+            phase = "空闲"
+        }
+
+        var planType: String? = nil
+        var creditsText: String? = nil
+        var buckets: [AIQuotaBucket] = []
+        if let rl = lastRateLimits {
+            planType = rl["plan_type"] as? String
+            let groupTitle = planType.map { "Codex (\($0.capitalized))" } ?? "Codex"
+
+            if let primary = rl["primary"] as? [String: Any],
+               let b = Self.makeCodexBucket(id: "codex-primary", group: groupTitle, dict: primary) {
+                buckets.append(b)
+            }
+            if let secondary = rl["secondary"] as? [String: Any],
+               let b = Self.makeCodexBucket(id: "codex-secondary", group: groupTitle, dict: secondary) {
+                buckets.append(b)
+            }
+            if let credits = rl["credits"] as? [String: Any] {
+                let unlimited = (credits["unlimited"] as? Bool) ?? false
+                let hasCredits = (credits["has_credits"] as? Bool) ?? false
+                let balance = (credits["balance"] as? String) ?? ""
+                if unlimited {
+                    creditsText = "无限额 Credits"
+                } else if hasCredits && !balance.isEmpty && balance != "0" {
+                    creditsText = "额外余额：\(balance)"
+                }
+            }
+        }
+
+        let parsed = ParsedCodexFile(
+            mtime: mtime,
+            size: size,
+            sessionId: sessionId,
+            cwd: cwd,
+            model: model,
+            isRunning: isRunning,
+            isCompleted: isCompleted,
+            phase: phase,
+            startedAt: startedAt,
+            planType: planType,
+            creditsText: creditsText,
+            buckets: buckets
+        )
+        if codexFileCache.count > 48 { codexFileCache.removeAll() }
+        codexFileCache[path] = parsed
+        return parsed
+    }
+
+    private static func makeCodexBucket(id: String, group: String, dict: [String: Any]) -> AIQuotaBucket? {
+        guard let used = (dict["used_percent"] as? NSNumber)?.doubleValue else { return nil }
+        let rem = max(0.0, min(100.0, 100.0 - used))
+        let mins = (dict["window_minutes"] as? NSNumber)?.intValue ?? 0
+        let (label, shortLabel): (String, String) = {
+            if mins == 300 { return ("5 小时额度", "5h") }
+            if mins == 10080 { return ("7 天周额度", "周额") }
+            if mins >= 1440 && mins % 1440 == 0 {
+                let d = mins / 1440
+                return ("\(d) 天额度", "\(d)d")
+            }
+            if mins >= 60 && mins % 60 == 0 {
+                let h = mins / 60
+                return ("\(h) 小时额度", "\(h)h")
+            }
+            return mins > 0 ? ("\(mins) 分钟额度", "\(mins)m") : ("使用额度", "额度")
+        }()
+        var resetDate: Date? = nil
+        if let epoch = (dict["resets_at"] as? NSNumber)?.doubleValue, epoch > 86_400 {
+            resetDate = Date(timeIntervalSince1970: epoch)
+        }
+        return AIQuotaBucket(
+            id: id,
+            groupName: group,
+            label: label,
+            shortLabel: shortLabel,
+            remainingPercent: rem,
+            resetAt: resetDate,
+            isUnusedWindow: false
+        )
+    }
+
+    // MARK: - Antigravity Scanner & `agy usage --json`
+
+    private func checkAntigravityHookStatus() -> AgyHookStatus {
+        let fm = FileManager.default
+        let hooksPath = Self.geminiHooksJsonPath
+        guard fm.fileExists(atPath: hooksPath),
+              let data = try? Data(contentsOf: URL(fileURLWithPath: hooksPath)),
+              !data.isEmpty else {
+            return .notInstalled
+        }
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return .invalidHooksJson("hooks.json 存在语法错误")
+        }
+        guard let entry = root[Self.agyHookKey] as? [String: Any] else {
+            return .notInstalled
+        }
+        let enabled = (entry["enabled"] as? Bool) ?? true
+        if enabled && fm.isExecutableFile(atPath: Self.geminiHookScriptPath) {
+            return .installed
+        }
+        return .notInstalled
+    }
+
+    private func scanAntigravity(runningAppNames: [String], forceEnvCheck: Bool, now: Date) -> AntigravitySnapshot {
+        let fm = FileManager.default
+        let home = NSHomeDirectory()
+
+        var snap = AntigravitySnapshot()
+        snap.hasApp = fm.fileExists(atPath: "/Applications/Antigravity.app")
+            || fm.fileExists(atPath: home + "/Applications/Antigravity.app")
+            || fm.fileExists(atPath: "/Applications/Antigravity IDE.app")
+            || fm.fileExists(atPath: home + "/Applications/Antigravity IDE.app")
+        snap.hasDataDir = fm.fileExists(atPath: home + "/.gemini/antigravity")
+            || fm.fileExists(atPath: home + "/.gemini/antigravity-cli")
+            || fm.fileExists(atPath: home + "/.gemini/config")
+        snap.isProcessRunning = runningAppNames.contains { $0.localizedCaseInsensitiveContains("antigravity") }
+        snap.hookStatus = checkAntigravityHookStatus()
+
+        if forceEnvCheck || cachedAgyPath == nil {
+            let resolved = resolveBinary("agy", extraCandidates: [
+                home + "/.local/bin/agy",
+                "/opt/homebrew/bin/agy",
+                "/usr/local/bin/agy",
+                home + "/.antigravity/bin/agy"
+            ])
+            if resolved != cachedAgyPath {
+                cachedAgyPath = resolved
+                cachedAgyVersion = nil
+            }
+            if let path = resolved, cachedAgyVersion == nil {
+                cachedAgyVersion = readAgyVersionSync(binaryPath: path)
+            }
+        }
+
+        if let path = cachedAgyPath {
+            if cachedAgyAuthMissing {
+                snap.cliStatus = .notLoggedIn(path: path)
+            } else if let err = cachedAgyQuotaError, cachedAgyBuckets.isEmpty {
+                snap.cliStatus = .error(path: path, message: err)
+            } else {
+                snap.cliStatus = .ready(path: path, version: cachedAgyVersion)
+            }
+        } else {
+            snap.cliStatus = .notInstalled
+        }
+
+        snap.buckets = cachedAgyBuckets
+        snap.quotaUpdatedAt = cachedAgyQuotaUpdatedAt
+        snap.isRefreshingQuota = isFetchingAgyQuota
+        snap.quotaError = cachedAgyQuotaError
+
+        // Layer 1: Real-time hook sessions from ~/Library/Application Support/PawDesk/agent-sessions/agy-*.json
+        var runningById: [String: AIRunningSession] = [:]
+        var latestCompleted: AIRecentCompleted? = nil
+
+        if let files = try? fm.contentsOfDirectory(atPath: Self.sessionsStoreDir) {
+            for f in files where f.hasPrefix("agy-") && f.hasSuffix(".json") {
+                let p = "\(Self.sessionsStoreDir)/\(f)"
+                guard let data = try? Data(contentsOf: URL(fileURLWithPath: p)),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let convId = obj["conversationId"] as? String else { continue }
+                let status = (obj["status"] as? String) ?? "idle"
+                let updatedEpoch = (obj["updatedAt"] as? Double) ?? 0
+                let startedEpoch = (obj["startedAt"] as? Double) ?? updatedEpoch
+                let updatedAt = Date(timeIntervalSince1970: updatedEpoch)
+                let startedAt = Date(timeIntervalSince1970: startedEpoch)
+                let cwd = (obj["cwd"] as? String) ?? ""
+                let ws = cwd.isEmpty ? "" : (cwd as NSString).lastPathComponent
+                let rawTitle = (obj["title"] as? String) ?? ""
+                let title = !rawTitle.isEmpty ? rawTitle : (!ws.isEmpty ? ws : "Antigravity 会话")
+                let model = (obj["modelName"] as? String) ?? ""
+                let phase = (obj["phase"] as? String) ?? "运行中…"
+
+                if status == "running" && now.timeIntervalSince(updatedAt) <= 600.0 {
+                    runningById[convId] = AIRunningSession(
+                        provider: .antigravity,
+                        id: convId,
+                        title: title,
+                        workspace: ws,
+                        model: model,
+                        phase: phase,
+                        sourceTag: "Hook",
+                        startedAt: startedAt,
+                        updatedAt: updatedAt
+                    )
+                } else if status == "idle" {
+                    if now.timeIntervalSince(updatedAt) > 7 * 86400 {
+                        try? fm.removeItem(atPath: p)
+                    } else if latestCompleted == nil || updatedAt > latestCompleted!.completedAt {
+                        latestCompleted = AIRecentCompleted(
+                            provider: .antigravity,
+                            id: convId,
+                            title: title,
+                            completedAt: updatedAt
+                        )
+                    }
+                }
+            }
+        }
+
+        // Layer 2: Passive fallback on ~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl
+        let brainRoot = home + "/.gemini/antigravity/brain"
+        if fm.fileExists(atPath: brainRoot),
+           let convDirs = try? fm.contentsOfDirectory(atPath: brainRoot) {
+            for convId in convDirs {
+                if runningById[convId] != nil { continue }
+                let logPath = "\(brainRoot)/\(convId)/.system_generated/logs/transcript.jsonl"
+                guard let attrs = try? fm.attributesOfItem(atPath: logPath),
+                      let mtime = attrs[.modificationDate] as? Date else { continue }
+                let age = now.timeIntervalSince(mtime)
+                if age > 240.0 { continue }
+                let sz = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+                if let passive = parseAntigravityTranscriptTail(convId: convId, path: logPath, mtime: mtime, size: sz) {
+                    if passive.isRunning {
+                        runningById[convId] = AIRunningSession(
+                            provider: .antigravity,
+                            id: convId,
+                            title: passive.title,
+                            workspace: "",
+                            model: passive.model,
+                            phase: passive.phase,
+                            sourceTag: "日志",
+                            startedAt: mtime,
+                            updatedAt: mtime
+                        )
+                    } else if latestCompleted == nil || mtime > latestCompleted!.completedAt {
+                        latestCompleted = AIRecentCompleted(
+                            provider: .antigravity,
+                            id: convId,
+                            title: passive.title,
+                            completedAt: mtime
+                        )
+                    }
+                }
+            }
+        }
+
+        snap.runningSessions = Array(runningById.values).sorted { $0.updatedAt > $1.updatedAt }
+        snap.lastCompleted = latestCompleted
+        return snap
+    }
+
+    private func parseAntigravityTranscriptTail(convId: String, path: String, mtime: Date, size: UInt64) -> (isRunning: Bool, title: String, model: String, phase: String)? {
+        guard let fh = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? fh.close() }
+        let tailLen: UInt64 = 49_152
+        let offset = size > tailLen ? (size - tailLen) : 0
+        try? fh.seek(toOffset: offset)
+        let data = (try? fh.readToEnd()) ?? Data()
+        let str = String(data: data, encoding: .utf8) ?? ""
+        var lines = str.split(separator: "\n", omittingEmptySubsequences: true)
+        if offset > 0 && !lines.isEmpty { lines.removeFirst() }
+
+        var lastObj: [String: Any]? = nil
+        var recentUserInput: String = ""
+        func cleanTranscriptPrompt(_ rawText: String) -> String {
+            var s = rawText
+            if let r1 = s.range(of: "<USER_REQUEST>"), let r2 = s.range(of: "</USER_REQUEST>", range: r1.upperBound..<s.endIndex) {
+                s = String(s[r1.upperBound..<r2.lowerBound])
+            }
+            return s.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        for raw in lines.reversed() {
+            guard let d = raw.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { continue }
+            if lastObj == nil { lastObj = obj }
+            if recentUserInput.isEmpty && (obj["type"] as? String) == "USER_INPUT",
+               let txt = obj["content"] as? String, !txt.isEmpty {
+                recentUserInput = cleanTranscriptPrompt(txt)
+            }
+            if lastObj != nil && !recentUserInput.isEmpty { break }
+        }
+        if recentUserInput.isEmpty && offset > 0 {
+            try? fh.seek(toOffset: 0)
+            let headData = (try? fh.read(upToCount: 8192)) ?? Data()
+            if let headStr = String(data: headData, encoding: .utf8) {
+                for raw in headStr.split(separator: "\n", omittingEmptySubsequences: true).prefix(4) {
+                    guard let d = raw.data(using: .utf8),
+                          let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                          (obj["type"] as? String) == "USER_INPUT",
+                          let txt = obj["content"] as? String, !txt.isEmpty else { continue }
+                    recentUserInput = cleanTranscriptPrompt(txt)
+                    if !recentUserInput.isEmpty { break }
+                }
+            }
+        }
+        guard let last = lastObj else { return nil }
+        let t = (last["type"] as? String) ?? ""
+        let st = (last["status"] as? String) ?? ""
+        let toolCalls = last["tool_calls"] as? [[String: Any]] ?? []
+        let model = (last["model"] as? String) ?? ""
+
+        let isFinished = (t == "PLANNER_RESPONSE" && st == "DONE" && toolCalls.isEmpty)
+        let isRunning = !isFinished
+        let phase: String
+        if let firstTool = toolCalls.first?["name"] as? String, !firstTool.isEmpty {
+            phase = "执行 \(firstTool)"
+        } else if t == "GENERIC" {
+            phase = "处理工具结果…"
+        } else if t == "USER_INPUT" {
+            phase = "思考中…"
+        } else if isRunning {
+            phase = "生成回复中…"
+        } else {
+            phase = "空闲"
+        }
+        let shortId = String(convId.prefix(8))
+        let title = recentUserInput.isEmpty ? "会话 \(shortId)" : (recentUserInput.count > 36 ? String(recentUserInput.prefix(36)) + "…" : recentUserInput)
+        return (isRunning, title, model, phase)
+    }
+
+    private func readAgyVersionSync(binaryPath: String) -> String? {
+        let res = runProcessWithTimeout(executable: binaryPath, arguments: ["--version"], timeout: 4.0)
+        guard res.exitCode == 0 else { return nil }
+        let trimmed = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed.components(separatedBy: .newlines).first
+    }
+
+    private func fetchAntigravityQuotaAsync() {
+        guard !isFetchingAgyQuota, let path = cachedAgyPath else { return }
+        isFetchingAgyQuota = true
+        lastAgyQuotaFetchTime = Date()
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.snapshot.antigravity.isRefreshingQuota = true
+            self.onSnapshotChanged?(self.snapshot)
+        }
+
+        quotaQueue.async { [weak self] in
+            guard let self = self else { return }
+            let res = self.runProcessWithTimeout(executable: path, arguments: ["usage", "--json"], timeout: 25.0)
+            let parsed = Self.parseAgyUsageOutput(stdout: res.stdout, stderr: res.stderr, exitCode: res.exitCode, timedOut: res.timedOut)
+
+            self.scanQueue.async { [weak self] in
+                guard let self = self else { return }
+                self.isFetchingAgyQuota = false
+                if let buckets = parsed.buckets {
+                    self.cachedAgyBuckets = buckets
+                    self.cachedAgyQuotaUpdatedAt = Date()
+                    self.cachedAgyQuotaError = nil
+                    self.cachedAgyAuthMissing = false
+                } else {
+                    self.cachedAgyAuthMissing = parsed.notLoggedIn
+                    self.cachedAgyQuotaError = parsed.errorMessage
+                }
+                self.performScan(forceEnvCheck: false, triggerAgyQuota: false)
+            }
+        }
+    }
+
+    private static func parseAgyUsageOutput(stdout: String, stderr: String, exitCode: Int32, timedOut: Bool) -> (buckets: [AIQuotaBucket]?, notLoggedIn: Bool, errorMessage: String?) {
+        if timedOut {
+            return (nil, false, "查询超时（25s），请稍后重试")
+        }
+        let combinedLower = (stdout + "\n" + stderr).lowercased()
+        if combinedLower.contains("not logged in")
+            || combinedLower.contains("unauthenticated")
+            || combinedLower.contains("authenticate")
+            || combinedLower.contains("please login")
+            || combinedLower.contains("sign in") {
+            return (nil, true, "请先在终端运行 agy 完成登录")
+        }
+        guard let startIdx = stdout.firstIndex(of: "{"),
+              let endIdx = stdout.lastIndex(of: "}"),
+              startIdx <= endIdx else {
+            let msg = exitCode != 0 ? "agy usage 返回错误 (code \(exitCode))" : "未解析到有效 JSON 响应"
+            return (nil, false, msg)
+        }
+        let jsonSlice = String(stdout[startIdx...endIdx])
+        guard let data = jsonSlice.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let cmd = root["command"] as? [String: Any],
+              let cmdData = cmd["data"] as? [String: Any],
+              let groups = cmdData["groups"] as? [[String: Any]] else {
+            return (nil, false, "额度返回结构已变更或为空")
+        }
+
+        var out: [AIQuotaBucket] = []
+        for g in groups {
+            let groupName = (g["name"] as? String) ?? "Models"
+            let rawBuckets = (g["buckets"] as? [[String: Any]]) ?? []
+            // Show 5h first, then weekly
+            let sortedBuckets = rawBuckets.sorted { a, b in
+                let wa = (a["window"] as? String) ?? ""
+                let wb = (b["window"] as? String) ?? ""
+                if wa == "5h" && wb != "5h" { return true }
+                if wb == "5h" && wa != "5h" { return false }
+                return wa < wb
+            }
+            for b in sortedBuckets {
+                let bid = (b["id"] as? String) ?? UUID().uuidString
+                let window = (b["window"] as? String) ?? ""
+                let frac = (b["remaining_fraction"] as? NSNumber)?.doubleValue ?? 0.0
+                let remPct = max(0.0, min(100.0, frac * 100.0))
+                let resetStr = (b["reset_time"] as? String) ?? ""
+                let isEpochZero = resetStr.hasPrefix("1970-") || resetStr.isEmpty
+                let resetAt = isEpochZero ? nil : parseISO8601(resetStr)
+
+                let (label, shortLabel): (String, String) = {
+                    if window == "5h" { return ("5 小时额度", "5h") }
+                    if window == "weekly" { return ("周额度", "周") }
+                    return ((b["name"] as? String) ?? window, window.isEmpty ? "额度" : window)
+                }()
+                out.append(AIQuotaBucket(
+                    id: bid,
+                    groupName: groupName,
+                    label: label,
+                    shortLabel: shortLabel,
+                    remainingPercent: remPct,
+                    resetAt: resetAt,
+                    isUnusedWindow: isEpochZero && remPct >= 99.9
+                ))
+            }
+        }
+        return (out, false, nil)
+    }
+
+    private func runProcessWithTimeout(executable: String, arguments: [String], timeout: TimeInterval) -> (stdout: String, stderr: String, exitCode: Int32, timedOut: Bool) {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: executable)
+        proc.arguments = arguments
+
+        var env = ProcessInfo.processInfo.environment
+        let home = NSHomeDirectory()
+        env["HOME"] = home
+        let basePath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+        env["PATH"] = "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:\(basePath)"
+        proc.environment = env
+
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+
+        let lock = NSLock()
+        var outData = Data()
+        var errData = Data()
+
+        outPipe.fileHandleForReading.readabilityHandler = { fh in
+            let chunk = fh.availableData
+            if !chunk.isEmpty {
+                lock.lock(); outData.append(chunk); lock.unlock()
+            }
+        }
+        errPipe.fileHandleForReading.readabilityHandler = { fh in
+            let chunk = fh.availableData
+            if !chunk.isEmpty {
+                lock.lock(); errData.append(chunk); lock.unlock()
+            }
+        }
+
+        let sem = DispatchSemaphore(value: 0)
+        proc.terminationHandler = { _ in sem.signal() }
+
+        do {
+            try proc.run()
+        } catch {
+            outPipe.fileHandleForReading.readabilityHandler = nil
+            errPipe.fileHandleForReading.readabilityHandler = nil
+            return ("", error.localizedDescription, -1, false)
+        }
+
+        let timedOut = (sem.wait(timeout: .now() + timeout) == .timedOut)
+        if timedOut && proc.isRunning {
+            proc.terminate()
+            _ = sem.wait(timeout: .now() + 2.0)
+        }
+        outPipe.fileHandleForReading.readabilityHandler = nil
+        errPipe.fileHandleForReading.readabilityHandler = nil
+        let remOut = outPipe.fileHandleForReading.readDataToEndOfFile()
+        let remErr = errPipe.fileHandleForReading.readDataToEndOfFile()
+        lock.lock()
+        outData.append(remOut)
+        errData.append(remErr)
+        lock.unlock()
+
+        let stdout = String(data: outData, encoding: .utf8) ?? ""
+        let stderr = String(data: errData, encoding: .utf8) ?? ""
+        return (stdout, stderr, proc.terminationStatus, timedOut)
+    }
+
+    // MARK: - Formatting Helpers
+
+    static func parseISO8601(_ str: String) -> Date? {
+        let f1 = ISO8601DateFormatter()
+        f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f1.date(from: str) { return d }
+        let f2 = ISO8601DateFormatter()
+        f2.formatOptions = [.withInternetDateTime]
+        return f2.date(from: str)
+    }
+
+    static func formatCountdown(to date: Date?) -> String {
+        guard let date = date else { return "尚未使用" }
+        let sec = Int(date.timeIntervalSinceNow)
+        if sec <= 0 { return "窗口已刷新" }
+        let days = sec / 86400
+        let hours = (sec % 86400) / 3600
+        let mins = (sec % 3600) / 60
+        if days > 0 { return "\(days) 天 \(hours) 小时后重置" }
+        if hours > 0 { return "\(hours) 小时 \(mins) 分钟后重置" }
+        return "\(max(1, mins)) 分钟后重置"
+    }
+
+    static func formatRelativeAgo(_ date: Date?) -> String {
+        guard let date = date else { return "未更新" }
+        let sec = max(0, Int(Date().timeIntervalSince(date)))
+        if sec < 15 { return "刚刚" }
+        if sec < 60 { return "\(sec) 秒前" }
+        let mins = sec / 60
+        if mins < 60 { return "\(mins) 分钟前" }
+        let hours = mins / 60
+        if hours < 24 { return "\(hours) 小时前" }
+        return "\(hours / 24) 天前"
+    }
+
+    static func formatElapsed(since start: Date) -> String {
+        let sec = max(1, Int(Date().timeIntervalSince(start)))
+        if sec < 60 { return "\(sec)s" }
+        let mins = sec / 60
+        if mins < 60 { return "\(mins)m\(sec % 60)s" }
+        return "\(mins / 60)h\(mins % 60)m"
+    }
+
+    // CLI diagnostic helper (`PawDesk --ai-monitor-dump`)
+    static func runDiagnosticDumpAndExit() {
+        let mon = AIAgentMonitor()
+        var dumped = false
+        var sawAgyFetchStart = false
+        mon.onSnapshotChanged = { snap in
+            if snap.antigravity.isRefreshingQuota {
+                sawAgyFetchStart = true
+                return
+            }
+            let needsAgyQuota = (snap.antigravity.cliStatus.binaryPath != nil)
+            if needsAgyQuota && !sawAgyFetchStart && snap.antigravity.quotaUpdatedAt == nil && snap.antigravity.quotaError == nil {
+                return
+            }
+            if !dumped {
+                dumped = true
+                print("=== PawDesk AI Agent Monitor Diagnostic ===")
+                print("Codex: installed=\(snap.codex.isInstalled) app=\(snap.codex.hasApp) cli=\(snap.codex.cliPath ?? "nil") dir=\(snap.codex.hasDataDir) running=\(snap.codex.runningSessions.count)")
+                for b in snap.codex.buckets {
+                    print("  [Codex Quota] \(b.groupName) \(b.label): \(String(format: "%.1f", b.remainingPercent))% (\(formatCountdown(to: b.resetAt)))")
+                }
+                for s in snap.codex.runningSessions {
+                    print("  [Codex Active] \(s.title) | \(s.phase) | \(s.sourceTag)")
+                }
+                if let lc = snap.codex.lastCompleted {
+                    print("  [Codex LastDone] \(lc.title) (\(formatRelativeAgo(lc.completedAt)))")
+                }
+                print("Antigravity: installed=\(snap.antigravity.isInstalled) app=\(snap.antigravity.hasApp) dir=\(snap.antigravity.hasDataDir) cli=\(snap.antigravity.cliStatus) hook=\(snap.antigravity.hookStatus) running=\(snap.antigravity.runningSessions.count)")
+                for b in snap.antigravity.buckets {
+                    print("  [Agy Quota] \(b.groupName) \(b.label): \(String(format: "%.1f", b.remainingPercent))% (\(b.isUnusedWindow ? "尚未使用" : formatCountdown(to: b.resetAt)))")
+                }
+                for s in snap.antigravity.runningSessions {
+                    print("  [Agy Active] \(s.title) | \(s.phase) | \(s.sourceTag)")
+                }
+                if let lc = snap.antigravity.lastCompleted {
+                    print("  [Agy LastDone] \(lc.title) (\(formatRelativeAgo(lc.completedAt)))")
+                }
+            }
+        }
+        mon.refreshNow(includeQuota: true)
+        let deadline = Date().addingTimeInterval(30.0)
+        while !dumped && Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.1))
+        }
+        exit(dumped ? 0 : 1)
+    }
+}
+
+// MARK: - AI Agent Monitor Floating Dashboard UI
+
+private final class FlippedStackContainerView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+private final class AIQuotaProgressBar: NSView {
+    private let fraction: CGFloat
+    private let fillColor: NSColor
+
+    init(percent: Double, isUnused: Bool, isExpired: Bool) {
+        self.fraction = CGFloat(max(0.0, min(100.0, percent)) / 100.0)
+        if isExpired {
+            self.fillColor = NSColor.systemGray
+        } else if isUnused {
+            self.fillColor = NSColor.systemTeal.withAlphaComponent(0.75)
+        } else if percent < 15.0 {
+            self.fillColor = NSColor.systemRed
+        } else if percent < 35.0 {
+            self.fillColor = NSColor.systemOrange
+        } else {
+            self.fillColor = NSColor.systemGreen
+        }
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        heightAnchor.constraint(equalToConstant: 7).isActive = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        let track = NSBezierPath(roundedRect: bounds, xRadius: 3.5, yRadius: 3.5)
+        NSColor.labelColor.withAlphaComponent(0.10).setFill()
+        track.fill()
+
+        if fraction > 0.005 {
+            let fillW = max(6.0, bounds.width * fraction)
+            let fillRect = NSRect(x: 0, y: 0, width: min(bounds.width, fillW), height: bounds.height)
+            let bar = NSBezierPath(roundedRect: fillRect, xRadius: 3.5, yRadius: 3.5)
+            fillColor.setFill()
+            bar.fill()
+        }
+    }
+}
+
+final class AIMonitorPanelController: NSObject, NSWindowDelegate {
+    private let monitor: AIAgentMonitor
+    private let hideInScreenShareProvider: () -> Bool
+    private let onToast: (String) -> Void
+
+    private var window: NSWindow?
+    private var rootStack: NSStackView?
+    private var scrollDocView: FlippedStackContainerView?
+    private var headerBadgeLabel: NSTextField?
+    private var refreshButton: NSButton?
+    private var alertsCheckbox: NSButton?
+
+    init(monitor: AIAgentMonitor, hideInScreenShare: @escaping () -> Bool, onToast: @escaping (String) -> Void) {
+        self.monitor = monitor
+        self.hideInScreenShareProvider = hideInScreenShare
+        self.onToast = onToast
+        super.init()
+    }
+
+    func showPanel() {
+        if window == nil {
+            buildWindow()
+        }
+        applyScreenSharePrivacy(hideInScreenShareProvider())
+        update(snapshot: monitor.snapshot)
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    func applyScreenSharePrivacy(_ hide: Bool) {
+        window?.sharingType = hide ? .none : .readOnly
+    }
+
+    private func buildWindow() {
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 472, height: 560),
+            styleMask: [.titled, .closable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = "PawDesk · AI 助手额度与会话监控"
+        win.isReleasedWhenClosed = false
+        win.delegate = self
+        win.center()
+        win.sharingType = hideInScreenShareProvider() ? .none : .readOnly
+
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 472, height: 560))
+        win.contentView = content
+
+        // Top Header Bar
+        let header = NSView()
+        header.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(header)
+
+        let titleLbl = NSTextField(labelWithString: "⚡ AI 助手状态与额度")
+        titleLbl.font = NSFont.systemFont(ofSize: 16, weight: .bold)
+        titleLbl.translatesAutoresizingMaskIntoConstraints = false
+        header.addSubview(titleLbl)
+
+        let badge = NSTextField(labelWithString: "检测中…")
+        badge.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        badge.textColor = .secondaryLabelColor
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        header.addSubview(badge)
+        self.headerBadgeLabel = badge
+
+        let refreshBtn = NSButton(title: "刷新", target: self, action: #selector(onRefreshClicked))
+        refreshBtn.bezelStyle = .rounded
+        refreshBtn.controlSize = .small
+        refreshBtn.translatesAutoresizingMaskIntoConstraints = false
+        header.addSubview(refreshBtn)
+        self.refreshButton = refreshBtn
+
+        let alertToggle = NSButton(checkboxWithTitle: "桌宠联动提醒", target: self, action: #selector(onToggleAlertsClicked))
+        alertToggle.controlSize = .small
+        alertToggle.font = NSFont.systemFont(ofSize: 11.5)
+        alertToggle.state = monitor.alertsEnabled ? .on : .off
+        alertToggle.translatesAutoresizingMaskIntoConstraints = false
+        header.addSubview(alertToggle)
+        self.alertsCheckbox = alertToggle
+
+        let sep = NSBox()
+        sep.boxType = .separator
+        sep.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(sep)
+
+        // Scrollable Cards Area
+        let scroll = NSScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        content.addSubview(scroll)
+
+        let doc = FlippedStackContainerView()
+        doc.translatesAutoresizingMaskIntoConstraints = false
+        scroll.documentView = doc
+        self.scrollDocView = doc
+
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 12
+        stack.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 16, right: 16)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(stack)
+        self.rootStack = stack
+
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
+            header.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            header.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+
+            titleLbl.topAnchor.constraint(equalTo: header.topAnchor),
+            titleLbl.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+
+            badge.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 3),
+            badge.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+            badge.bottomAnchor.constraint(equalTo: header.bottomAnchor),
+
+            refreshBtn.topAnchor.constraint(equalTo: header.topAnchor),
+            refreshBtn.trailingAnchor.constraint(equalTo: header.trailingAnchor),
+
+            alertToggle.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
+            alertToggle.trailingAnchor.constraint(equalTo: header.trailingAnchor),
+
+            sep.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 10),
+            sep.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            sep.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+
+            scroll.topAnchor.constraint(equalTo: sep.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+
+            doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            stack.topAnchor.constraint(equalTo: doc.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: doc.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: doc.trailingAnchor),
+            stack.bottomAnchor.constraint(equalTo: doc.bottomAnchor)
+        ])
+
+        self.window = win
+    }
+
+    func update(snapshot: AIMonitorSnapshot) {
+        guard let win = window, win.isVisible, let stack = rootStack else { return }
+
+        alertsCheckbox?.state = monitor.alertsEnabled ? .on : .off
+        if snapshot.antigravity.isRefreshingQuota {
+            refreshButton?.title = "刷新中…"
+            refreshButton?.isEnabled = false
+        } else {
+            refreshButton?.title = "刷新"
+            refreshButton?.isEnabled = true
+        }
+
+        if !snapshot.hasAnyInstalled {
+            headerBadgeLabel?.stringValue = "⚪️ 未检测到本机 Codex 或 Antigravity（静默休眠中）"
+            headerBadgeLabel?.textColor = .secondaryLabelColor
+        } else if snapshot.totalRunningCount > 0 {
+            headerBadgeLabel?.stringValue = "🟢 当前 \(snapshot.totalRunningCount) 个 AI 会话正在运行"
+            headerBadgeLabel?.textColor = .systemGreen
+        } else {
+            headerBadgeLabel?.stringValue = "⚪️ 全部空闲 · 更新于 \(AIAgentMonitor.formatRelativeAgo(snapshot.lastCheckedAt))"
+            headerBadgeLabel?.textColor = .secondaryLabelColor
+        }
+
+        for v in stack.arrangedSubviews {
+            stack.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
+
+        let cardWidth: CGFloat = 436
+        let codexCard = makeCodexCard(snapshot.codex, width: cardWidth)
+        let agyCard = makeAntigravityCard(snapshot.antigravity, width: cardWidth)
+        stack.addArrangedSubview(codexCard)
+        stack.addArrangedSubview(agyCard)
+
+        let footer = NSTextField(wrappingLabelWithString: "说明：所有检测与额度读取仅在本机执行，不上传任何账号信息；未安装的 AI 工具自动静默跳过，不占后台资源。")
+        footer.font = NSFont.systemFont(ofSize: 11)
+        footer.textColor = .tertiaryLabelColor
+        footer.preferredMaxLayoutWidth = cardWidth
+        stack.addArrangedSubview(footer)
+    }
+
+    private func makeCardContainer(width: CGFloat) -> (NSBox, NSStackView) {
+        let box = NSBox()
+        box.boxType = .custom
+        box.cornerRadius = 12
+        box.borderWidth = 1
+        box.borderColor = NSColor.separatorColor.withAlphaComponent(0.55)
+        box.fillColor = NSColor.controlBackgroundColor
+        box.contentViewMargins = NSSize(width: 14, height: 12)
+        box.translatesAutoresizingMaskIntoConstraints = false
+        box.widthAnchor.constraint(equalToConstant: width).isActive = true
+
+        let inner = NSStackView()
+        inner.orientation = .vertical
+        inner.alignment = .leading
+        inner.spacing = 8
+        inner.translatesAutoresizingMaskIntoConstraints = false
+        box.contentView?.addSubview(inner)
+        if let cv = box.contentView {
+            NSLayoutConstraint.activate([
+                inner.topAnchor.constraint(equalTo: cv.topAnchor),
+                inner.leadingAnchor.constraint(equalTo: cv.leadingAnchor),
+                inner.trailingAnchor.constraint(equalTo: cv.trailingAnchor),
+                inner.bottomAnchor.constraint(equalTo: cv.bottomAnchor)
+            ])
+        }
+        return (box, inner)
+    }
+
+    private func makeHeaderRow(title: String, statusText: String, statusColor: NSColor, width: CGFloat) -> NSView {
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.distribution = .fill
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.widthAnchor.constraint(equalToConstant: width).isActive = true
+
+        let lbl = NSTextField(labelWithString: title)
+        lbl.font = NSFont.systemFont(ofSize: 14, weight: .bold)
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let pill = NSTextField(labelWithString: statusText)
+        pill.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        pill.textColor = statusColor
+
+        row.addArrangedSubview(lbl)
+        row.addArrangedSubview(spacer)
+        row.addArrangedSubview(pill)
+        return row
+    }
+
+    private func makeQuotaBlock(buckets: [AIQuotaBucket], width: CGFloat) -> NSView {
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 7
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.widthAnchor.constraint(equalToConstant: width).isActive = true
+
+        var lastGroup = ""
+        for b in buckets {
+            if b.groupName != lastGroup {
+                lastGroup = b.groupName
+                let gl = NSTextField(labelWithString: b.groupName)
+                gl.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+                gl.textColor = .secondaryLabelColor
+                stack.addArrangedSubview(gl)
+            }
+
+            let rowTop = NSStackView()
+            rowTop.orientation = .horizontal
+            rowTop.alignment = .centerY
+            rowTop.translatesAutoresizingMaskIntoConstraints = false
+            rowTop.widthAnchor.constraint(equalToConstant: width).isActive = true
+
+            let pctStr = String(format: "%.0f%%", b.remainingPercent.rounded())
+            let leftText = b.isWindowExpired ? "\(b.label) · 窗口已刷新" : "\(b.label) · 剩余 \(pctStr)"
+            let leftLbl = NSTextField(labelWithString: leftText)
+            leftLbl.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+
+            let spacer = NSView()
+            spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+            let rightText = b.isUnusedWindow ? "尚未使用" : AIAgentMonitor.formatCountdown(to: b.resetAt)
+            let rightLbl = NSTextField(labelWithString: rightText)
+            rightLbl.font = NSFont.systemFont(ofSize: 11)
+            rightLbl.textColor = .secondaryLabelColor
+
+            rowTop.addArrangedSubview(leftLbl)
+            rowTop.addArrangedSubview(spacer)
+            rowTop.addArrangedSubview(rightLbl)
+            stack.addArrangedSubview(rowTop)
+
+            let bar = AIQuotaProgressBar(percent: b.remainingPercent, isUnused: b.isUnusedWindow, isExpired: b.isWindowExpired)
+            bar.widthAnchor.constraint(equalToConstant: width).isActive = true
+            stack.addArrangedSubview(bar)
+        }
+        return stack
+    }
+
+    private func makeSessionsBlock(running: [AIRunningSession], lastCompleted: AIRecentCompleted?, width: CGFloat) -> NSView {
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 4
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.widthAnchor.constraint(equalToConstant: width).isActive = true
+
+        if running.isEmpty {
+            let txt: String
+            if let lc = lastCompleted {
+                txt = "会话状态：当前空闲 · 最近完成「\(lc.title)」(\(AIAgentMonitor.formatRelativeAgo(lc.completedAt)))"
+            } else {
+                txt = "会话状态：暂无运行中会话"
+            }
+            let lbl = NSTextField(wrappingLabelWithString: txt)
+            lbl.font = NSFont.systemFont(ofSize: 11.5)
+            lbl.textColor = .secondaryLabelColor
+            lbl.preferredMaxLayoutWidth = width
+            stack.addArrangedSubview(lbl)
+        } else {
+            let hdr = NSTextField(labelWithString: "正在运行的会话（\(running.count)）")
+            hdr.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+            hdr.textColor = .systemGreen
+            stack.addArrangedSubview(hdr)
+
+            for s in running.prefix(4) {
+                var detailParts: [String] = [s.phase]
+                if !s.workspace.isEmpty { detailParts.append(s.workspace) }
+                detailParts.append("已跑 \(AIAgentMonitor.formatElapsed(since: s.startedAt))")
+                detailParts.append("[\(s.sourceTag)]")
+                let line = "🟢 \(s.title)\n    \(detailParts.joined(separator: " · "))"
+                let lbl = NSTextField(wrappingLabelWithString: line)
+                lbl.font = NSFont.systemFont(ofSize: 11.5)
+                lbl.textColor = .labelColor
+                lbl.preferredMaxLayoutWidth = width
+                stack.addArrangedSubview(lbl)
+            }
+        }
+        return stack
+    }
+
+    private func makeCodexCard(_ c: CodexSnapshot, width: CGFloat) -> NSView {
+        let innerW = width - 28
+        let (box, inner) = makeCardContainer(width: width)
+
+        let statusText: String
+        let statusColor: NSColor
+        if !c.isInstalled {
+            statusText = "⚪️ 未安装"
+            statusColor = .secondaryLabelColor
+        } else if !c.runningSessions.isEmpty {
+            statusText = "🟢 \(c.runningSessions.count) 个运行中"
+            statusColor = .systemGreen
+        } else {
+            statusText = "⚪️ 空闲"
+            statusColor = .secondaryLabelColor
+        }
+        inner.addArrangedSubview(makeHeaderRow(title: "Codex", statusText: statusText, statusColor: statusColor, width: innerW))
+
+        if !c.isInstalled {
+            let hint = NSTextField(wrappingLabelWithString: "未检测到本机 Codex App、CLI 或 ~/.codex 数据目录。安装 Codex 后无需配置即可自动接入额度与运行会话。")
+            hint.font = NSFont.systemFont(ofSize: 11.5)
+            hint.textColor = .secondaryLabelColor
+            hint.preferredMaxLayoutWidth = innerW
+            inner.addArrangedSubview(hint)
+
+            let btn = NSButton(title: "了解 Codex", target: self, action: #selector(onOpenCodexSite))
+            btn.bezelStyle = .rounded
+            btn.controlSize = .small
+            inner.addArrangedSubview(btn)
+            return box
+        }
+
+        var envBadges: [String] = []
+        if c.hasApp { envBadges.append("App") }
+        if c.cliPath != nil { envBadges.append("CLI") }
+        if c.hasDataDir { envBadges.append("本地日志") }
+        let envLine = NSTextField(wrappingLabelWithString: "依赖检测：✅ 已就绪（\(envBadges.joined(separator: " / ")) · 免配置接入）")
+        envLine.font = NSFont.systemFont(ofSize: 11.5)
+        envLine.textColor = .secondaryLabelColor
+        envLine.preferredMaxLayoutWidth = innerW
+        inner.addArrangedSubview(envLine)
+
+        if !c.buckets.isEmpty {
+            inner.addArrangedSubview(makeQuotaBlock(buckets: c.buckets, width: innerW))
+            var meta = "快照来自最近一次 Codex 会话（\(AIAgentMonitor.formatRelativeAgo(c.quotaRecordedAt))）"
+            if let cred = c.creditsText { meta += " · \(cred)" }
+            let metaLbl = NSTextField(wrappingLabelWithString: meta)
+            metaLbl.font = NSFont.systemFont(ofSize: 10.5)
+            metaLbl.textColor = .tertiaryLabelColor
+            metaLbl.preferredMaxLayoutWidth = innerW
+            inner.addArrangedSubview(metaLbl)
+        } else {
+            let noQuota = NSTextField(wrappingLabelWithString: "额度信息：暂未发现 rate_limits 记录（发起一次 Codex 对话后自动显示）")
+            noQuota.font = NSFont.systemFont(ofSize: 11.5)
+            noQuota.textColor = .secondaryLabelColor
+            noQuota.preferredMaxLayoutWidth = innerW
+            inner.addArrangedSubview(noQuota)
+        }
+
+        inner.addArrangedSubview(makeSessionsBlock(running: c.runningSessions, lastCompleted: c.lastCompleted, width: innerW))
+        return box
+    }
+
+    private func makeAntigravityCard(_ a: AntigravitySnapshot, width: CGFloat) -> NSView {
+        let innerW = width - 28
+        let (box, inner) = makeCardContainer(width: width)
+
+        let statusText: String
+        let statusColor: NSColor
+        if !a.isInstalled {
+            statusText = "⚪️ 未安装"
+            statusColor = .secondaryLabelColor
+        } else if !a.runningSessions.isEmpty {
+            statusText = "🟢 \(a.runningSessions.count) 个运行中"
+            statusColor = .systemGreen
+        } else {
+            statusText = "⚪️ 空闲"
+            statusColor = .secondaryLabelColor
+        }
+        inner.addArrangedSubview(makeHeaderRow(title: "Antigravity", statusText: statusText, statusColor: statusColor, width: innerW))
+
+        if !a.isInstalled {
+            let hint = NSTextField(wrappingLabelWithString: "未检测到本机 Antigravity App 或 agy CLI。安装后即可自动检测并支持一键接入实时会话与额度查询。")
+            hint.font = NSFont.systemFont(ofSize: 11.5)
+            hint.textColor = .secondaryLabelColor
+            hint.preferredMaxLayoutWidth = innerW
+            inner.addArrangedSubview(hint)
+
+            let btn = NSButton(title: "了解 Antigravity", target: self, action: #selector(onOpenAgySite))
+            btn.bezelStyle = .rounded
+            btn.controlSize = .small
+            inner.addArrangedSubview(btn)
+            return box
+        }
+
+        // Dependency 1: agy CLI (for quota)
+        let cliRow = NSStackView()
+        cliRow.orientation = .horizontal
+        cliRow.alignment = .centerY
+        cliRow.spacing = 6
+        cliRow.translatesAutoresizingMaskIntoConstraints = false
+        cliRow.widthAnchor.constraint(equalToConstant: innerW).isActive = true
+
+        let cliLbl = NSTextField(wrappingLabelWithString: "")
+        cliLbl.font = NSFont.systemFont(ofSize: 11.5)
+        cliLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        switch a.cliStatus {
+        case .ready(_, let ver):
+            cliLbl.stringValue = "额度依赖 (agy CLI)：✅ 已就绪" + (ver.map { " (v\($0))" } ?? "")
+            cliLbl.textColor = .secondaryLabelColor
+            cliRow.addArrangedSubview(cliLbl)
+        case .notInstalled:
+            cliLbl.stringValue = "额度依赖 (agy CLI)：⚠️ 未安装（不影响会话监控）"
+            cliLbl.textColor = .systemOrange
+            cliRow.addArrangedSubview(cliLbl)
+            let copyBtn = NSButton(title: "复制安装命令", target: self, action: #selector(onCopyAgyInstall))
+            copyBtn.bezelStyle = .rounded
+            copyBtn.controlSize = .small
+            cliRow.addArrangedSubview(copyBtn)
+        case .notLoggedIn:
+            cliLbl.stringValue = "额度依赖 (agy CLI)：⚠️ 未登录，请在终端运行 agy 登录"
+            cliLbl.textColor = .systemOrange
+            cliRow.addArrangedSubview(cliLbl)
+            let loginBtn = NSButton(title: "复制 agy", target: self, action: #selector(onCopyAgyLogin))
+            loginBtn.bezelStyle = .rounded
+            loginBtn.controlSize = .small
+            cliRow.addArrangedSubview(loginBtn)
+        case .error(_, let msg):
+            cliLbl.stringValue = "额度依赖 (agy CLI)：⚠️ \(msg)"
+            cliLbl.textColor = .systemOrange
+            cliRow.addArrangedSubview(cliLbl)
+        }
+        inner.addArrangedSubview(cliRow)
+
+        // Dependency 2: Real-time Hook (~/.gemini/config/hooks.json)
+        let hookRow = NSStackView()
+        hookRow.orientation = .horizontal
+        hookRow.alignment = .centerY
+        hookRow.spacing = 6
+        hookRow.translatesAutoresizingMaskIntoConstraints = false
+        hookRow.widthAnchor.constraint(equalToConstant: innerW).isActive = true
+
+        let hookLbl = NSTextField(wrappingLabelWithString: "")
+        hookLbl.font = NSFont.systemFont(ofSize: 11.5)
+        hookLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        switch a.hookStatus {
+        case .installed:
+            hookLbl.stringValue = "实时会话接入 (Hook)：✅ 已接入（支持 App / IDE / CLI）"
+            hookLbl.textColor = .secondaryLabelColor
+            hookRow.addArrangedSubview(hookLbl)
+            let unBtn = NSButton(title: "卸载", target: self, action: #selector(onUninstallAgyHook))
+            unBtn.bezelStyle = .rounded
+            unBtn.controlSize = .small
+            hookRow.addArrangedSubview(unBtn)
+        case .notInstalled:
+            hookLbl.stringValue = "实时会话接入 (Hook)：⚠️ 未接入（当前使用日志被动检测）"
+            hookLbl.textColor = .systemOrange
+            hookRow.addArrangedSubview(hookLbl)
+            let inBtn = NSButton(title: "一键接入", target: self, action: #selector(onInstallAgyHook))
+            inBtn.bezelStyle = .rounded
+            inBtn.controlSize = .small
+            hookRow.addArrangedSubview(inBtn)
+        case .invalidHooksJson(let err):
+            hookLbl.stringValue = "实时会话接入 (Hook)：⚠️ \(err)"
+            hookLbl.textColor = .systemRed
+            hookRow.addArrangedSubview(hookLbl)
+        }
+        inner.addArrangedSubview(hookRow)
+
+        // Quota Bars
+        if !a.buckets.isEmpty {
+            inner.addArrangedSubview(makeQuotaBlock(buckets: a.buckets, width: innerW))
+            let metaText = a.isRefreshingQuota
+                ? "正在后台刷新额度…（上次更新：\(AIAgentMonitor.formatRelativeAgo(a.quotaUpdatedAt))）"
+                : "额度更新于 \(AIAgentMonitor.formatRelativeAgo(a.quotaUpdatedAt))（每 5 分钟自动刷新）"
+            let meta = NSTextField(labelWithString: metaText)
+            meta.font = NSFont.systemFont(ofSize: 10.5)
+            meta.textColor = .tertiaryLabelColor
+            inner.addArrangedSubview(meta)
+        } else if a.isRefreshingQuota {
+            let loading = NSTextField(labelWithString: "额度信息：正在调用 agy usage 查询中…")
+            loading.font = NSFont.systemFont(ofSize: 11.5)
+            loading.textColor = .secondaryLabelColor
+            inner.addArrangedSubview(loading)
+        } else if let err = a.quotaError {
+            let errLbl = NSTextField(wrappingLabelWithString: "额度查询暂不可用：\(err)")
+            errLbl.font = NSFont.systemFont(ofSize: 11.5)
+            errLbl.textColor = .systemOrange
+            errLbl.preferredMaxLayoutWidth = innerW
+            inner.addArrangedSubview(errLbl)
+        }
+
+        inner.addArrangedSubview(makeSessionsBlock(running: a.runningSessions, lastCompleted: a.lastCompleted, width: innerW))
+        return box
+    }
+
+    // MARK: - Actions
+
+    @objc private func onRefreshClicked() {
+        monitor.refreshNow(includeQuota: true)
+    }
+
+    @objc private func onToggleAlertsClicked() {
+        monitor.alertsEnabled = (alertsCheckbox?.state == .on)
+        onToast(monitor.alertsEnabled ? "已开启 AI 完工与低额度提醒 🔔" : "已关闭 AI 桌宠提醒")
+    }
+
+    @objc private func onInstallAgyHook() {
+        let res = monitor.installAntigravityHook()
+        onToast(res.ok ? "Antigravity 实时会话已接入 ✅" : "接入失败：\(res.message)")
+        monitor.refreshNow(includeQuota: false)
+    }
+
+    @objc private func onUninstallAgyHook() {
+        let res = monitor.uninstallAntigravityHook()
+        onToast(res.ok ? "已卸载 Antigravity 实时 Hook" : "卸载失败：\(res.message)")
+        monitor.refreshNow(includeQuota: false)
+    }
+
+    @objc private func onCopyAgyInstall() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(AIAgentMonitor.agyInstallCommand, forType: .string)
+        onToast("已复制 agy CLI 安装命令，粘贴到终端运行即可 📋")
+    }
+
+    @objc private func onCopyAgyLogin() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("agy", forType: .string)
+        onToast("已复制 agy 命令，打开终端运行完成登录后点刷新 📋")
+    }
+
+    @objc private func onOpenCodexSite() {
+        if let url = URL(string: "https://openai.com/codex") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc private func onOpenAgySite() {
+        if let url = URL(string: "https://antigravity.google") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+}
+
+if CommandLine.arguments.contains("--agy-hook") {
+    AIAgentMonitor.handleAntigravityHookCLI()
+    exit(0)
+}
+if CommandLine.arguments.contains("--ai-monitor-dump") {
+    AIAgentMonitor.runDiagnosticDumpAndExit()
 }
 
 let app = NSApplication.shared
