@@ -110,6 +110,7 @@ struct SkinConfig: Codable {
     var extraActions: [SkinExtraActionConfig]?
     var dragPrefix: String?
     var dragQuotes: [String]?
+    var rageTypePrefix: String?
     var shakeQuotes: [String]?
     var sleepPrefix: String?
     var sleepQuote: String?
@@ -204,6 +205,7 @@ class PetView: NSView {
     var eyeConfig: SkinEyeConfig? = nil
     var isTyping: Bool = false
     var typingHand: Int = 0 // 0 = left paw down, 1 = right paw down
+    var rageComboCount: Int = 0 // >= 100 triggers flaming rage-typing badge
     // Cross-screen mirror rendering support (draws the clipped half on the adjacent monitor)
     var virtualBoundsSize: NSSize? = nil
     var virtualWinOrigin: NSPoint? = nil
@@ -269,12 +271,40 @@ class PetView: NSView {
             }
         }
 
+        if rageComboCount >= 100 {
+            drawRageComboBadge(count: rageComboCount, near: imgRect, in: drawBounds)
+        }
+
         if let rem = reminderText, !rem.isEmpty {
             drawSpeechBubble(text: rem, in: drawBounds, alpha: 1.0, liftY: 0)
         } else if let text = bubbleText, !text.isEmpty, bubbleAlpha > 0.02 {
             drawSpeechBubble(text: text, in: drawBounds, alpha: bubbleAlpha, liftY: bubbleLiftY)
         }
         NSGraphicsContext.restoreGraphicsState()
+    }
+
+    private func drawRageComboBadge(count: Int, near imgRect: NSRect, in canvasBounds: NSRect) {
+        let label = "🔥 \(count)"
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .bold),
+            .foregroundColor: NSColor.white
+        ]
+        let str = NSAttributedString(string: label, attributes: attrs)
+        let sz = str.size()
+        let padX: CGFloat = 7
+        let padY: CGFloat = 2.5
+        let bw = sz.width + padX * 2
+        let bh = sz.height + padY * 2
+        let bx = min(canvasBounds.width - bw - 4, imgRect.maxX - bw * 0.65)
+        let by = min(canvasBounds.height - bh - 36, imgRect.maxY - bh * 0.75)
+        let rect = NSRect(x: bx, y: by, width: bw, height: bh)
+        let path = NSBezierPath(roundedRect: rect, xRadius: bh / 2, yRadius: bh / 2)
+        NSColor(calibratedRed: 0.96, green: 0.34, blue: 0.12, alpha: 0.94).setFill()
+        path.fill()
+        NSColor(calibratedRed: 1.0, green: 0.86, blue: 0.32, alpha: 0.95).setStroke()
+        path.lineWidth = 1.2
+        path.stroke()
+        str.draw(in: NSRect(x: rect.minX + padX, y: rect.minY + padY, width: sz.width, height: sz.height))
     }
 
     private func drawTrackedPupils(in imgRect: NSRect, winOrigin: NSPoint) {
@@ -607,6 +637,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var idleFrames: [NSImage] = []
     var idleEyesImg: NSImage?
     var typeFrames: [NSImage] = []
+    var rageTypeFrames: [NSImage] = []
     var walkFrames: [NSImage] = []
     var moveUpFrames: [NSImage] = []
     var moveDownFrames: [NSImage] = []
@@ -726,6 +757,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var activeFloatIdle: Bool = false
     var recentKeyTimes: [Date] = []
     var pendingTypingBurst: Bool = false
+    // Daily typing & slack (摸鱼) stats (persisted per calendar day in UserDefaults)
+    private var todayStatsDate: String = ""
+    private var todayKeyCount: Int = 0
+    private var todayPeakWPM: Int = 0
+    private var todayMaxCombo: Int = 0
+    private var todayActiveSeconds: Double = 0
+    private var todaySlackSeconds: Double = 0
+    private var wpmKeyTimes: [Date] = []
+    private var currentCombo: Int = 0
+    private var rageFrameIndex: Int = 0
+    private var lastKeyPressTime: Date = .distantPast
+    private var lastHumanActivityTime: Date = Date()
+    private var lastObservedMousePos: NSPoint = .zero
+    private var lastStatsSampleTime: Date = Date()
+    private var lastStatsPersistTime: Date = Date()
     var lastDragX: CGFloat = 0
     var lastDragDir: Int = 0
     var dragShakeCount: Int = 0
@@ -745,6 +791,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        loadDailyStats()
+        lastObservedMousePos = NSEvent.mouseLocation
         discoverSkins()
         let savedSkin = UserDefaults.standard.string(forKey: "selectedSkinID") ?? "kunkun"
         loadAssets(skinID: savedSkin)
@@ -860,21 +908,103 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func currentDayString(for date: Date = Date()) -> String {
+        let fmt = DateFormatter()
+        fmt.calendar = Calendar(identifier: .gregorian)
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "yyyy-MM-dd"
+        return fmt.string(from: date)
+    }
+
+    private func loadDailyStats() {
+        let today = currentDayString()
+        let ud = UserDefaults.standard
+        if ud.string(forKey: "statsDate") == today {
+            todayStatsDate = today
+            todayKeyCount = ud.integer(forKey: "statsKeyCount")
+            todayPeakWPM = ud.integer(forKey: "statsPeakWPM")
+            todayMaxCombo = ud.integer(forKey: "statsMaxCombo")
+            todayActiveSeconds = ud.double(forKey: "statsActiveSeconds")
+            todaySlackSeconds = ud.double(forKey: "statsSlackSeconds")
+        } else {
+            resetDailyStats(for: today)
+        }
+    }
+
+    private func resetDailyStats(for day: String? = nil) {
+        todayStatsDate = day ?? currentDayString()
+        todayKeyCount = 0
+        todayPeakWPM = 0
+        todayMaxCombo = 0
+        todayActiveSeconds = 0
+        todaySlackSeconds = 0
+        wpmKeyTimes.removeAll()
+        currentCombo = 0
+        saveDailyStats()
+    }
+
+    private func rolloverDailyStatsIfNeeded(at now: Date) {
+        let today = currentDayString(for: now)
+        if todayStatsDate != today {
+            resetDailyStats(for: today)
+        }
+    }
+
+    private func saveDailyStats() {
+        let ud = UserDefaults.standard
+        ud.set(todayStatsDate, forKey: "statsDate")
+        ud.set(todayKeyCount, forKey: "statsKeyCount")
+        ud.set(todayPeakWPM, forKey: "statsPeakWPM")
+        ud.set(todayMaxCombo, forKey: "statsMaxCombo")
+        ud.set(todayActiveSeconds, forKey: "statsActiveSeconds")
+        ud.set(todaySlackSeconds, forKey: "statsSlackSeconds")
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        saveDailyStats()
+    }
+
     private func onUserKeyPress() {
+        let now = Date()
         let wasSleeping = (state == .sleep)
         let wasPeeking = (state == .peek)
-        lastActivityTime = Date()
+        rolloverDailyStatsIfNeeded(at: now)
+        lastActivityTime = now
+        lastHumanActivityTime = now
         skitQueue.removeAll()
         wanderTarget = nil
         typingHand = 1 - typingHand
-        setState(.typing, springPop: wasSleeping || wasPeeking)
-        triggerSpringImpulse(sx: 0.032, sy: -0.032)
-        typingEndTime = Date().addingTimeInterval(0.7)
+
+        // Daily keystroke count, sliding-window peak WPM (5 chars = 1 word), and combo
+        todayKeyCount += 1
+        wpmKeyTimes = wpmKeyTimes.filter { now.timeIntervalSince($0) <= 10.0 }
+        wpmKeyTimes.append(now)
+        if wpmKeyTimes.count >= 5, let first = wpmKeyTimes.first {
+            let span = max(2.0, now.timeIntervalSince(first))
+            let wpm = min(300, Int(round((Double(wpmKeyTimes.count) / 5.0) * (60.0 / span))))
+            if wpm > todayPeakWPM { todayPeakWPM = wpm }
+        }
+        if now.timeIntervalSince(lastKeyPressTime) <= 2.5 {
+            currentCombo += 1
+        } else {
+            currentCombo = 1
+        }
+        lastKeyPressTime = now
+        if currentCombo > todayMaxCombo { todayMaxCombo = currentCombo }
+        if !rageTypeFrames.isEmpty {
+            rageFrameIndex = (rageFrameIndex + 1) % rageTypeFrames.count
+        }
+        if currentCombo == 100 {
+            showBubble("🔥 100 连击！键盘冒火啦！", duration: 2.5)
+        }
+
+        setState(.typing, springPop: wasSleeping || wasPeeking || currentCombo == 100)
+        triggerSpringImpulse(sx: currentCombo >= 100 ? 0.055 : 0.032, sy: currentCombo >= 100 ? -0.055 : -0.032)
+        typingEndTime = now.addingTimeInterval(currentCombo >= 100 ? 1.0 : 0.7)
         actionEndTime = nil
 
         // Track typing burst (30+ keystrokes within 8 seconds) for Easter-egg trigger
         if activeTypingBurstActionId != nil {
-            let now = Date()
             recentKeyTimes = recentKeyTimes.filter { now.timeIntervalSince($0) < 8.0 }
             recentKeyTimes.append(now)
             if recentKeyTimes.count >= 30 {
@@ -963,6 +1093,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         idleFrames = loadSeq("idle", count: 2)
         idleEyesImg = NSImage(contentsOfFile: "\(assetsDir)/idle_0_eyes.png")
         typeFrames = loadSeq("type", count: 2)
+        rageTypeFrames = loadSeq(activeSkin?.config?.rageTypePrefix ?? "rage_type", count: 4)
         // Side-walk artwork faces left. Normalize it to the renderer's right-facing baseline.
         walkFrames = loadSeq("walk", count: 4).map { image in
             NSImage(size: image.size, flipped: false) { rect in
@@ -1319,6 +1450,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let prefsRoot = menuItem("偏好设置", symbol: "gearshape")
         prefsRoot.submenu = prefsMenu
         menu.addItem(prefsRoot)
+
+        menu.addItem(menuItem("今日战绩", symbol: "chart.bar", action: #selector(showDailyStats)))
 
         if eventTap == nil {
             menu.addItem(menuItem("未获键盘权限（点此去「输入监控」授权）", symbol: "exclamationmark.triangle", action: #selector(openInputMonitoringSettings)))
@@ -1864,6 +1997,68 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         statusItem.menu = buildMenu(includeEasterEggs: true)
         showBubble(avoidText ? "已开启文字避让 👀" : "已关闭文字避让", duration: 2.0)
+    }
+
+    @objc func showDailyStats() {
+        rolloverDailyStatsIfNeeded(at: Date())
+        saveDailyStats()
+
+        let activeMin = Int(todayActiveSeconds / 60.0)
+        let slackMin = Int(todaySlackSeconds / 60.0)
+        let totalSec = max(1.0, todayActiveSeconds + todaySlackSeconds)
+        let slackPct = Int(round((todaySlackSeconds / totalSec) * 100.0))
+
+        let badgeTitle: String
+        if todayMaxCombo >= 100 || todayKeyCount >= 5000 {
+            badgeTitle = "🔥 键盘冒烟战神"
+        } else if todayKeyCount >= 1500 {
+            badgeTitle = "⚡️ 稳健输出主力"
+        } else if slackMin >= 20 && slackPct >= 55 {
+            badgeTitle = "🐟 摸鱼艺术大师"
+        } else if todayKeyCount > 0 {
+            badgeTitle = "✨ 正在进入状态"
+        } else {
+            badgeTitle = "🌱 今日刚开张"
+        }
+
+        let fmt = NumberFormatter()
+        fmt.numberStyle = .decimal
+        let keysText = (fmt.string(from: NSNumber(value: todayKeyCount)) ?? "\(todayKeyCount)") + " 下"
+
+        let alert = NSAlert()
+        alert.messageText = "今日战绩 · \(todayStatsDate)"
+        alert.informativeText = "今日称号：\(badgeTitle)"
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: "好")
+        alert.addButton(withTitle: "重置今日数据")
+
+        let rowsData: [(String, String)] = [
+            ("⌨️ 今日敲击", keysText),
+            ("⚡️ 最高手速", "\(todayPeakWPM) WPM"),
+            ("🔥 最长连击", "\(todayMaxCombo) 连击" + (todayMaxCombo >= 100 ? "（已破百）" : "")),
+            ("🐟 活跃 / 摸鱼", "\(activeMin) 分钟活跃 · \(slackMin) 分钟摸鱼（摸鱼率 \(slackPct)%）")
+        ]
+        let gridRows: [[NSView]] = rowsData.map { label, val in
+            let k = NSTextField(labelWithString: label)
+            k.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+            k.textColor = .secondaryLabelColor
+            let v = NSTextField(labelWithString: val)
+            v.font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+            v.textColor = .labelColor
+            return [k, v]
+        }
+        let grid = NSGridView(views: gridRows)
+        grid.columnSpacing = 18
+        grid.rowSpacing = 8
+        grid.setFrameSize(grid.fittingSize)
+        alert.accessoryView = grid
+
+        NSApp.activate(ignoringOtherApps: true)
+        let resp = alert.runModal()
+        if resp == .alertSecondButtonReturn {
+            resetDailyStats()
+            showBubble("今日战绩已清零，重新出发！", duration: 2.0)
+        }
     }
 
     @objc func toggleFollowMouseScreen() {
@@ -2680,6 +2875,33 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         tick += frameDT
         let now = Date()
 
+        // Track active vs slack (摸鱼) seconds & decay typing combo after 2.5s pause
+        let curMouse = NSEvent.mouseLocation
+        if hypot(curMouse.x - lastObservedMousePos.x, curMouse.y - lastObservedMousePos.y) > 2.0 {
+            lastObservedMousePos = curMouse
+            lastHumanActivityTime = now
+        }
+        if now.timeIntervalSince(lastStatsSampleTime) >= 1.0 {
+            let dt = min(5.0, now.timeIntervalSince(lastStatsSampleTime))
+            lastStatsSampleTime = now
+            rolloverDailyStatsIfNeeded(at: now)
+            if now.timeIntervalSince(lastHumanActivityTime) <= 60.0 {
+                todayActiveSeconds += dt
+            } else {
+                todaySlackSeconds += dt
+            }
+            if now.timeIntervalSince(lastStatsPersistTime) >= 15.0 {
+                lastStatsPersistTime = now
+                saveDailyStats()
+            }
+        }
+        if currentCombo > 0 && now.timeIntervalSince(lastKeyPressTime) > 2.5 {
+            currentCombo = 0
+        }
+        if state != .typing {
+            petView.rageComboCount = 0
+        }
+
         // 1. Smooth speech bubble fade-in / fade-out
         if let end = bubbleEndTime {
             if now > end {
@@ -3176,20 +3398,48 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             targetBob = CGFloat(sin(tick * 1.45) * 2.4)
             targetTilt = CGFloat(sin(tick * 0.95) * 2.2)
         case .typing:
-            if !typeFrames.isEmpty {
-                let idx = typingHand % typeFrames.count
-                petView.currentImage = typeFrames[idx]
-                petView.trackEyes = false
-                petView.isTyping = false
-                targetBob = (typingHand == 0 ? 1.5 : 0.0)
-                targetTilt = 0
+            if currentCombo >= 100 {
+                petView.rageComboCount = currentCombo
+                targetShakeX = CGFloat(sin(tick * 42.0) * 2.0)
+                if !rageTypeFrames.isEmpty {
+                    let idx = rageFrameIndex % rageTypeFrames.count
+                    petView.currentImage = rageTypeFrames[idx]
+                    petView.trackEyes = false
+                    petView.isTyping = false
+                    targetBob = (typingHand == 0 ? 2.4 : 0.0)
+                    targetTilt = CGFloat(sin(tick * 28.0) * 1.8)
+                } else if !typeFrames.isEmpty {
+                    let idx = typingHand % typeFrames.count
+                    petView.currentImage = typeFrames[idx]
+                    petView.trackEyes = false
+                    petView.isTyping = false
+                    targetBob = (typingHand == 0 ? 2.4 : 0.0)
+                    targetTilt = CGFloat(sin(tick * 28.0) * 2.0)
+                } else {
+                    petView.currentImage = idleEyesImg ?? idleFrames.first
+                    petView.trackEyes = (idleEyesImg != nil)
+                    petView.isTyping = true
+                    petView.typingHand = typingHand
+                    targetBob = (typingHand == 0 ? 2.4 : 0.0)
+                    targetTilt = (typingHand == 0 ? -2.2 : 2.2)
+                }
             } else {
-                petView.currentImage = idleEyesImg ?? idleFrames.first
-                petView.trackEyes = (idleEyesImg != nil)
-                petView.isTyping = true
-                petView.typingHand = typingHand
-                targetBob = (typingHand == 0 ? 1.5 : 0.0)
-                targetTilt = (typingHand == 0 ? -1.5 : 1.5)
+                petView.rageComboCount = 0
+                if !typeFrames.isEmpty {
+                    let idx = typingHand % typeFrames.count
+                    petView.currentImage = typeFrames[idx]
+                    petView.trackEyes = false
+                    petView.isTyping = false
+                    targetBob = (typingHand == 0 ? 1.5 : 0.0)
+                    targetTilt = 0
+                } else {
+                    petView.currentImage = idleEyesImg ?? idleFrames.first
+                    petView.trackEyes = (idleEyesImg != nil)
+                    petView.isTyping = true
+                    petView.typingHand = typingHand
+                    targetBob = (typingHand == 0 ? 1.5 : 0.0)
+                    targetTilt = (typingHand == 0 ? -1.5 : 1.5)
+                }
             }
         }
 
@@ -3245,6 +3495,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         mirrorPetView.eyeConfig = petView.eyeConfig
         mirrorPetView.isTyping = petView.isTyping
         mirrorPetView.typingHand = petView.typingHand
+        mirrorPetView.rageComboCount = petView.rageComboCount
         mirrorPetView.virtualBoundsSize = wf.size
         mirrorPetView.virtualWinOrigin = wf.origin
         mirrorPetView.renderOffset = NSPoint(x: wf.minX - inter.minX, y: wf.minY - inter.minY)

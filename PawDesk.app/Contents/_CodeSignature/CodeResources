@@ -128,6 +128,22 @@
 		<data>
 		n9IwttXjrygiIXZ2aVVJWY8qF7A=
 		</data>
+		<key>Resources/assets/skins/dimple/rage_type_0.png</key>
+		<data>
+		qVAeVvEyyOdKK7onI8x3v0W5qfI=
+		</data>
+		<key>Resources/assets/skins/dimple/rage_type_1.png</key>
+		<data>
+		QPDrxoAnP/FsP2lxuzyyLkKning=
+		</data>
+		<key>Resources/assets/skins/dimple/rage_type_2.png</key>
+		<data>
+		CKCYQriiXqQ92/AAOVDI+70AqaQ=
+		</data>
+		<key>Resources/assets/skins/dimple/rage_type_3.png</key>
+		<data>
+		b8nUFQdu7y2gPLGLCaljgogwkhc=
+		</data>
 		<key>Resources/assets/skins/dimple/remind_break_0.png</key>
 		<data>
 		v09qzV06A4wCwHYGPPGuZpRH87M=
@@ -327,6 +343,22 @@
 		<key>Resources/assets/skins/kunkun/move_up_3.png</key>
 		<data>
 		FbYy5RfijvJGmweAfWBY4mCTTzg=
+		</data>
+		<key>Resources/assets/skins/kunkun/rage_type_0.png</key>
+		<data>
+		k8fdX9nOgUpQE0C67EgPQza+ESA=
+		</data>
+		<key>Resources/assets/skins/kunkun/rage_type_1.png</key>
+		<data>
+		Cz5PmO5zNZnKfpJ2Mwxc3i0b7b8=
+		</data>
+		<key>Resources/assets/skins/kunkun/rage_type_2.png</key>
+		<data>
+		DVXpBcf7v71wwmCMofZzydz4lSs=
+		</data>
+		<key>Resources/assets/skins/kunkun/rage_type_3.png</key>
+		<data>
+		MeuZKRkrvtwyvJwVtHehcY2gPNM=
 		</data>
 		<key>Resources/assets/skins/kunkun/remind_break_0.png</key>
 		<data>
@@ -614,6 +646,34 @@
 			<key>hash2</key>
 			<data>
 			U4bBGWp9GdND8IzZ5r8Fu+WP+lklumfVeu3gkLm55dc=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/dimple/rage_type_0.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			qvuCObR3OYofCjbNHr5OW3cIKt73NQ6EkM+yfT281y4=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/dimple/rage_type_1.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			3pIQHM3k8D86ktMaKEu9cK+dpgwQHZk2haZH0J8Enwc=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/dimple/rage_type_2.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			hlGqrjFdXcD4ihjg8wzY9eKv9XMpzgQymZUowPSVmek=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/dimple/rage_type_3.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			g+hO8dKcx7sux2dilFzKvrnerNDteX10NwDXSQEluk8=
 			</data>
 		</dict>
 		<key>Resources/assets/skins/dimple/remind_break_0.png</key>
@@ -964,6 +1024,34 @@
 			<key>hash2</key>
 			<data>
 			XRnvL+v/w/m9UP2NqDZBrrDtp0u+J9Xdtx+rWLFpgnQ=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/kunkun/rage_type_0.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			m9GfDyYrKi4F7rhG5rPNjR+fc94Wgi8qNLI3XUOAxNs=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/kunkun/rage_type_1.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			rnye1lepnZ2/zT0p0ZNKs5qzo5Odc82rhjdOlu5/KKs=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/kunkun/rage_type_2.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			4jUPGZ0IGvnEcjlRdZrG3mV9Gj3boqXYEz0cx/go0l0=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/kunkun/rage_type_3.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			L3TzjdhxJ3LsNCGnA6iD43JcK20UzIJw4Hm/qpOUUyQ=
 			</data>
 		</dict>
 		<key>Resources/assets/skins/kunkun/remind_break_0.png</key>
