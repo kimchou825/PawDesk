@@ -21,11 +21,6 @@
   "action1Style": "normal",
   "action1PingPong": true,
   "action1RandomWeight": 5,
-  "action2Title": "😈 恶灵黑化颜艺",
-  "action2Prefix": "evil",
-  "action2Quote": "嘿嘿嘿…别小看上级恶灵！",
-  "action2Style": "evil",
-  "action2RandomWeight": 2,
   "quotes": [
     "笑一个嘛，笑出来就会幸福哦！",
     "要不要跟我一起成为神？",
@@ -77,13 +72,14 @@
     },
     {
       "id": "shock",
-      "title": "😱 吓到变形飙冷汗",
+      "title": "💦 吓一跳飙冷汗",
       "triggerHint": "连点4次 / 猛摇",
       "prefix": "shock",
       "frameCount": 4,
-      "fps": 9.0,
+      "fps": 6.5,
       "duration": 3.2,
       "style": "shock",
+      "pingPong": true,
       "randomWeight": 0,
       "quotes": [
         "喂喂喂别戳了！！",
@@ -152,17 +148,16 @@
   ],
   "skits": [
     [
-      { "action": "action2", "duration": 2.8, "quote": "嘿嘿嘿，成神计划大成功…" },
+      { "action": "action1", "duration": 2.6, "quote": "喂，要不要跟我一起成神？" },
       { "action": "god", "duration": 3.2, "quote": "膜拜吧！神树黄金小酒窝！" },
       { "action": "doodle", "duration": 2.6, "quote": "……算了，还是先躺平吧" }
     ],
     [
-      { "action": "action1", "duration": 2.6, "quote": "喂，笑一个就会幸福哦！" },
-      { "action": "action2", "duration": 2.6, "quote": "趁现在加入笑教当信徒吧！" },
+      { "action": "action1", "duration": 2.6, "quote": "笑一个嘛，笑出来就会幸福！" },
       { "action": "doodle", "duration": 2.5, "quote": "切，居然完全无视本大爷" }
     ],
     [
-      { "action": "action2", "duration": 2.5, "quote": "嘿嘿嘿…今天干票大的！" },
+      { "action": "action1", "duration": 2.4, "quote": "嘿嘿，今天干票大的！" },
       { "action": "shock", "duration": 2.0, "quote": "糟了！差点被灵幻撒盐！！" },
       { "action": "doodle", "duration": 2.4, "quote": "咳咳，刚才什么都没发生" }
     ]
@@ -172,7 +167,7 @@
   "wakeQuote": "啧！吵死了，正梦到成神呢！",
   "autoSleepSeconds": 60.0,
   "greetingActionId": "action1",
-  "doubleClickActionId": "action2",
+  "doubleClickActionId": "god",
   "rapidClickActionId": "shock",
   "shakeActionId": "shock",
   "typingBurstActionId": "god",
