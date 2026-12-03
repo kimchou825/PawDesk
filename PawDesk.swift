@@ -172,23 +172,7 @@ enum ActivityLevel: String, CaseIterable {
 }
 
 class PetView: NSView {
-    private var displayedImage: NSImage?
-    private var previousImage: NSImage?
-    private var fadeElapsed: Double = 1.0
-    private let fadeDuration: Double = 0.095
-
-    var currentImage: NSImage? {
-        get { displayedImage }
-        set {
-            if newValue !== displayedImage {
-                previousImage = displayedImage
-                displayedImage = newValue
-                fadeElapsed = (previousImage != nil && enableCrossFade) ? 0.0 : fadeDuration
-            }
-        }
-    }
-
-    var enableCrossFade: Bool = true
+    var currentImage: NSImage?
     var faceLeft: Bool = false
     var bobOffset: CGFloat = 0
     var shakeOffsetX: CGFloat = 0
@@ -196,6 +180,8 @@ class PetView: NSView {
     var tiltAngle: CGFloat = 0
     var scaleX: CGFloat = 1.0
     var scaleY: CGFloat = 1.0
+    var topBendX: CGFloat = 0      // Dynamic screen-space horizontal bend on top wispy flame (e.g. during drag)
+    var topStretchY: CGFloat = 0   // Dynamic vertical stretch on top wispy flame (e.g. pulling downward)
     var bubbleText: String?
     var bubbleAlpha: CGFloat = 1.0
     var bubbleLiftY: CGFloat = 0
@@ -210,18 +196,12 @@ class PetView: NSView {
     var virtualBoundsSize: NSSize? = nil
     var virtualWinOrigin: NSPoint? = nil
     var renderOffset: NSPoint = .zero
+    private var warpPixelCache: [ObjectIdentifier: (w: Int, h: Int, data: [UInt8])] = [:]
 
     override var isFlipped: Bool { false }
 
-    func advanceFade(dt: Double) {
-        if fadeElapsed < fadeDuration {
-            fadeElapsed = min(fadeDuration, fadeElapsed + dt)
-        }
-    }
-
-    func resetFade() {
-        previousImage = nil
-        fadeElapsed = fadeDuration
+    func clearWarpCache() {
+        warpPixelCache.removeAll()
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -241,7 +221,7 @@ class PetView: NSView {
         let imgX = (drawBounds.width - imgSize) / 2 + shakeOffsetX + horizontalShift
         let imgRect = NSRect(x: imgX, y: 6 + bobOffset, width: imgSize, height: imgSize)
 
-        if let img = displayedImage {
+        if let img = currentImage {
             NSGraphicsContext.saveGraphicsState()
             let transform = NSAffineTransform()
             let cx = imgRect.midX
@@ -253,13 +233,7 @@ class PetView: NSView {
             transform.translateX(by: -cx, yBy: -anchorY)
             transform.concat()
 
-            let t = CGFloat(min(1.0, fadeElapsed / max(0.001, fadeDuration)))
-            if let prev = previousImage, t < 0.99 {
-                prev.draw(in: imgRect, from: .zero, operation: .sourceOver, fraction: 1.0 - t)
-                img.draw(in: imgRect, from: .zero, operation: .sourceOver, fraction: t)
-            } else {
-                img.draw(in: imgRect, from: .zero, operation: .sourceOver, fraction: 1.0)
-            }
+            drawSpriteWithTopBend(img, in: imgRect)
             NSGraphicsContext.restoreGraphicsState()
 
             if trackEyes, let winOrigin = virtualWinOrigin ?? window?.frame.origin {
@@ -305,6 +279,91 @@ class PetView: NSView {
         path.lineWidth = 1.2
         path.stroke()
         str.draw(in: NSRect(x: rect.minX + padX, y: rect.minY + padY, width: sz.width, height: sz.height))
+    }
+
+    private func cachedRGBA(for img: NSImage) -> (w: Int, h: Int, data: [UInt8])? {
+        let key = ObjectIdentifier(img)
+        if let hit = warpPixelCache[key] { return hit }
+        guard let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let w = cg.width, h = cg.height
+        guard w > 0 && h > 0 else { return nil }
+        var data = [UInt8](repeating: 0, count: w * h * 4)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        guard let ctx = CGContext(data: &data, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: cs, bitmapInfo: info) else {
+            return nil
+        }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        if warpPixelCache.count >= 24 { warpPixelCache.removeAll() }
+        let entry = (w, h, data)
+        warpPixelCache[key] = entry
+        return entry
+    }
+
+    private func drawSpriteWithTopBend(_ img: NSImage, in imgRect: NSRect) {
+        guard (abs(topBendX) >= 0.45 || abs(topStretchY) >= 0.45),
+              let src = cachedRGBA(for: img) else {
+            img.draw(in: imgRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+            return
+        }
+        let localBendX = faceLeft ? -topBendX : topBendX
+        let w = src.w, h = src.h
+        let splitRow = Int(Double(h) * 0.46) // Top 46% is the wispy flame; lower 54% (face & arms) stays 100% untouched
+        let bendPx = max(-Double(w) * 0.34, min(Double(w) * 0.34, Double(localBendX) * Double(w) / Double(max(1.0, imgRect.width))))
+        let stretchPx = Double(topStretchY) * Double(h) / Double(max(1.0, imgRect.height))
+        let vScale = max(0.75, min(1.35, 1.0 + stretchPx / Double(max(1, splitRow))))
+
+        var out = src.data
+        src.data.withUnsafeBufferPointer { sBuf in
+            out.withUnsafeMutableBufferPointer { dBuf in
+                for y in 0..<splitRow {
+                    let u = Double(splitRow - y) / Double(splitRow)
+                    let srcYF = Double(splitRow) - Double(splitRow - y) / vScale
+                    let sy0 = Int(floor(srcYF))
+                    let fy = srcYF - Double(sy0)
+                    let shiftX = bendPx * pow(u, 1.65)
+                    let rowOff = y * w * 4
+                    for x in 0..<w {
+                        let srcXF = Double(x) - shiftX
+                        let sx0 = Int(floor(srcXF))
+                        let fx = srcXF - Double(sx0)
+                        let dst = rowOff + x * 4
+                        if sy0 < -1 || sy0 >= h || sx0 < -1 || sx0 >= w {
+                            dBuf[dst] = 0; dBuf[dst + 1] = 0; dBuf[dst + 2] = 0; dBuf[dst + 3] = 0
+                            continue
+                        }
+                        let w00 = (1.0 - fx) * (1.0 - fy)
+                        let w10 = fx * (1.0 - fy)
+                        let w01 = (1.0 - fx) * fy
+                        let w11 = fx * fy
+                        @inline(__always) func sample(_ px: Int, _ py: Int, _ c: Int) -> Double {
+                            if px < 0 || px >= w || py < 0 || py >= h { return 0.0 }
+                            return Double(sBuf[(py * w + px) * 4 + c])
+                        }
+                        for c in 0..<4 {
+                            let v = sample(sx0, sy0, c) * w00
+                                + sample(sx0 + 1, sy0, c) * w10
+                                + sample(sx0, sy0 + 1, c) * w01
+                                + sample(sx0 + 1, sy0 + 1, c) * w11
+                            dBuf[dst + c] = UInt8(max(0, min(255, Int(v + 0.5))))
+                        }
+                    }
+                }
+            }
+        }
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        if let provider = CGDataProvider(data: Data(out) as CFData),
+           let warped = CGImage(
+            width: w, height: h,
+            bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+            space: cs, bitmapInfo: CGBitmapInfo(rawValue: info),
+            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
+           ) {
+            NSImage(cgImage: warped, size: imgRect.size).draw(in: imgRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+        } else {
+            img.draw(in: imgRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+        }
     }
 
     private func drawTrackedPupils(in imgRect: NSRect, winOrigin: NSPoint) {
@@ -663,6 +722,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var screenCaptureFailed: Bool = false
     var followMouseScreen: Bool = true
     var hideInScreenShare: Bool = (UserDefaults.standard.object(forKey: "hideInScreenShareEnabled") as? Bool) ?? true
+    var hideInFullscreen: Bool = (UserDefaults.standard.object(forKey: "hideInFullscreenEnabled") as? Bool) ?? true
+    var isHiddenForFullscreen: Bool = false
+    var lastFullscreenCheckTime: Date = .distantPast
     var activityLevel: ActivityLevel = ActivityLevel(rawValue: UserDefaults.standard.string(forKey: "activityLevel") ?? "") ?? .normal
     var mouseOtherScreenSince: Date? = nil
     var lastTextCheckTime: Date = .distantPast
@@ -685,6 +747,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var springScaleY: CGFloat = 1.0
     var springVelX: CGFloat = 0
     var springVelY: CGFloat = 0
+    var topBendX: CGFloat = 0
+    var topBendVelX: CGFloat = 0
+    var topStretchY: CGFloat = 0
+    var topStretchVelY: CGFloat = 0
     var nextBlinkTick: Double = 3.2
     var pendingDoubleBlink: Bool = false
     var bubbleStartTime: Date = .distantPast
@@ -1217,8 +1283,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         updateStatusBarIcon()
         if petView != nil {
+            petView.clearWarpCache()
+            mirrorPetView?.clearWarpCache()
             petView.eyeConfig = cfg?.eyes
-            petView.resetFade()
+            petView.topBendX = 0
+            petView.topStretchY = 0
             petView.currentImage = idleEyesImg ?? idleFrames.first
             petView.needsDisplay = true
         }
@@ -1280,6 +1349,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         mirrorWindow.contentView = mirrorPetView
         mirrorWindow.orderOut(nil)
         applyScreenSharePrivacy()
+        applyFullscreenBehavior()
+
+        let wsNC = NSWorkspace.shared.notificationCenter
+        wsNC.addObserver(self, selector: #selector(onWorkspaceSpaceOrAppChanged), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        wsNC.addObserver(self, selector: #selector(onWorkspaceSpaceOrAppChanged), name: NSWorkspace.didActivateApplicationNotification, object: nil)
 
         NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown]) { [weak self] event in
             guard let self = self, event.window == self.window else { return event }
@@ -1446,6 +1520,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let shareItem = menuItem("投屏共享隐身", symbol: "rectangle.on.rectangle.slash", action: #selector(toggleHideInScreenShare))
         shareItem.state = hideInScreenShare ? .on : .off
         prefsMenu.addItem(shareItem)
+
+        let fsItem = menuItem("全屏时自动隐藏", symbol: "arrow.up.left.and.arrow.down.right", action: #selector(toggleHideInFullscreen))
+        fsItem.state = hideInFullscreen ? .on : .off
+        prefsMenu.addItem(fsItem)
 
         let prefsRoot = menuItem("偏好设置", symbol: "gearshape")
         prefsRoot.submenu = prefsMenu
@@ -1707,7 +1785,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             presentedReminder = nil
             petView.reminderText = nil
         }
-        if presentedReminder == nil && !isDragging,
+        if presentedReminder == nil && !isDragging && !isHiddenForFullscreen,
            let due = ReminderKind.allCases.compactMap({ kind in
                reminderDeadlines[kind].map { (kind: kind, deadline: $0) }
            }).filter({ $0.deadline <= now }).min(by: { $0.deadline < $1.deadline }) {
@@ -2080,6 +2158,163 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         applyScreenSharePrivacy()
         statusItem.menu = buildMenu(includeEasterEggs: true)
         showBubble(hideInScreenShare ? "共享屏幕时对方看不见我啦 🙈" : "已关闭投屏隐身（可录屏）", duration: 2.2)
+    }
+
+    private func applyFullscreenBehavior() {
+        let behavior: NSWindow.CollectionBehavior = hideInFullscreen
+            ? [.canJoinAllSpaces]
+            : [.canJoinAllSpaces, .fullScreenAuxiliary]
+        window?.collectionBehavior = behavior
+        mirrorWindow?.collectionBehavior = behavior
+    }
+
+    @objc func toggleHideInFullscreen() {
+        hideInFullscreen.toggle()
+        UserDefaults.standard.set(hideInFullscreen, forKey: "hideInFullscreenEnabled")
+        applyFullscreenBehavior()
+        updateFullscreenVisibility(force: true)
+        statusItem.menu = buildMenu(includeEasterEggs: true)
+        showBubble(hideInFullscreen ? "全屏时我会自动躲起来 🫥" : "已关闭全屏自动隐藏", duration: 2.2)
+    }
+
+    @objc private func onWorkspaceSpaceOrAppChanged() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            self?.updateFullscreenVisibility(force: true)
+        }
+    }
+
+    private func isFullscreenAppActive(on screen: NSScreen) -> Bool {
+        let primaryH = NSScreen.screens.first?.frame.height ?? screen.frame.height
+        let cgScreen = CGRect(
+            x: screen.frame.minX,
+            y: primaryH - screen.frame.maxY,
+            width: screen.frame.width,
+            height: screen.frame.height
+        )
+        let myPID = ProcessInfo.processInfo.processIdentifier
+
+        // Signal 1: Accessibility AXFullScreen on frontmost app (exact truth when granted)
+        if AXIsProcessTrusted(),
+           let frontApp = NSWorkspace.shared.frontmostApplication,
+           frontApp.processIdentifier != myPID {
+            let appEl = AXUIElementCreateApplication(frontApp.processIdentifier)
+            var winRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute as CFString, &winRef) == .success,
+               let winEl = winRef {
+                var fsRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(winEl as! AXUIElement, "AXFullScreen" as CFString, &fsRef) == .success,
+                   let isFS = fsRef as? Bool, isFS {
+                    var posRef: CFTypeRef?
+                    var sizeRef: CFTypeRef?
+                    if AXUIElementCopyAttributeValue(winEl as! AXUIElement, kAXPositionAttribute as CFString, &posRef) == .success,
+                       AXUIElementCopyAttributeValue(winEl as! AXUIElement, kAXSizeAttribute as CFString, &sizeRef) == .success,
+                       let pVal = posRef, let sVal = sizeRef {
+                        var pt = CGPoint.zero
+                        var sz = CGSize.zero
+                        if AXValueGetValue(pVal as! AXValue, .cgPoint, &pt),
+                           AXValueGetValue(sVal as! AXValue, .cgSize, &sz) {
+                            let axRect = CGRect(origin: pt, size: sz)
+                            let inter = axRect.intersection(cgScreen)
+                            if !inter.isNull && (inter.width * inter.height) > (cgScreen.width * cgScreen.height * 0.5) {
+                                return true
+                            }
+                        }
+                    } else if NSScreen.screens.count == 1 || screen == NSScreen.main {
+                        return true
+                    }
+                }
+            }
+        }
+
+        // Signal 2: Language-independent CGWindowList check (zero permissions required!)
+        guard let winList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+
+        var hasVisibleMenuBar = false
+        for w in winList {
+            let layer = w[kCGWindowLayer as String] as? Int ?? -1
+            let alpha = w[kCGWindowAlpha as String] as? Double ?? 0
+            guard (layer == 24 || layer == 25), alpha > 0.01,
+                  let bDict = w[kCGWindowBounds as String] as? NSDictionary,
+                  let b = CGRect(dictionaryRepresentation: bDict) else { continue }
+            if b.width >= cgScreen.width - 10 && b.height >= 20 && b.height <= 64
+                && abs(b.minX - cgScreen.minX) <= 4 && abs(b.minY - cgScreen.minY) <= 4 {
+                hasVisibleMenuBar = true
+                break
+            }
+        }
+
+        let ignoredBundles: Set<String> = [
+            "com.apple.dock",
+            "com.apple.finder",
+            "com.apple.WindowManager",
+            "com.apple.wallpaper.agent",
+            "com.apple.controlcenter",
+            "com.apple.notificationcenterui",
+            "com.apple.Spotlight",
+            "com.apple.loginwindow",
+            "com.apple.systemuiserver",
+            "com.apple.TextInputMenuAgent",
+            "com.apple.screencaptureui"
+        ]
+
+        for w in winList {
+            let pid = w[kCGWindowOwnerPID as String] as? pid_t ?? 0
+            if pid == myPID { continue }
+            let alpha = w[kCGWindowAlpha as String] as? Double ?? 0
+            guard alpha > 0.01 else { continue }
+            let layer = w[kCGWindowLayer as String] as? Int ?? -1
+            guard layer == 0 || layer >= 26 else { continue }
+            let owner = w[kCGWindowOwnerName as String] as? String ?? ""
+            if owner == "Window Server" || owner == "MenuBarAgent" { continue }
+            if let bid = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier, ignoredBundles.contains(bid) {
+                continue
+            }
+            guard let bDict = w[kCGWindowBounds as String] as? NSDictionary,
+                  let b = CGRect(dictionaryRepresentation: bDict) else { continue }
+
+            // Case A: Covers full screen frame including menu bar (video fullscreen, games, Keynote/PPT, non-notch fullscreen)
+            if b.width >= cgScreen.width - 4 && b.height >= cgScreen.height - 4
+                && abs(b.minX - cgScreen.minX) <= 4 && abs(b.minY - cgScreen.minY) <= 4 {
+                return true
+            }
+            // Case B: Notched MacBook native Full-Screen Space (fills below notch to very bottom & menu bar hidden)
+            if !hasVisibleMenuBar && b.width >= cgScreen.width - 4
+                && abs(b.minX - cgScreen.minX) <= 4
+                && b.minY <= cgScreen.minY + 56
+                && b.maxY >= cgScreen.maxY - 4 {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func updateFullscreenVisibility(force: Bool) {
+        guard window != nil, !isDragging else { return }
+        if !hideInFullscreen {
+            if isHiddenForFullscreen {
+                isHiddenForFullscreen = false
+                window.orderFrontRegardless()
+                syncCrossScreenMirror()
+            }
+            return
+        }
+        let now = Date()
+        if !force && now.timeIntervalSince(lastFullscreenCheckTime) < 0.4 { return }
+        lastFullscreenCheckTime = now
+
+        let screen = window.screen ?? NSScreen.main ?? NSScreen.screens.first
+        let shouldHide = screen.map { isFullscreenAppActive(on: $0) } ?? false
+        if shouldHide && !isHiddenForFullscreen {
+            isHiddenForFullscreen = true
+            window.orderOut(nil)
+            mirrorWindow?.orderOut(nil)
+        } else if !shouldHide && isHiddenForFullscreen {
+            isHiddenForFullscreen = false
+            window.orderFrontRegardless()
+            syncCrossScreenMirror()
+        }
     }
 
     private func startWalking(to target: NSPoint, on targetScreen: NSScreen?) {
@@ -2902,6 +3137,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             petView.rageComboCount = 0
         }
 
+        updateFullscreenVisibility(force: false)
+        if isHiddenForFullscreen {
+            return
+        }
+
         // 1. Smooth speech bubble fade-in / fade-out
         if let end = bubbleEndTime {
             if now > end {
@@ -3104,38 +3344,56 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             petView.horizontalShift = 0
             petView.scaleX = 1.0
             petView.scaleY = 1.0
-            petView.advanceFade(dt: frameDT)
+            petView.topBendX = 0
+            petView.topStretchY = 0
             syncCrossScreenMirror()
             return
+        }
+
+        func stepTopFlameSpring(targetX: CGFloat, targetY: CGFloat) {
+            let bendK: CGFloat = 165.0
+            let bendDamp: CGFloat = 11.0
+            topBendVelX += ((targetX - topBendX) * bendK - topBendVelX * bendDamp) * dtCG
+            topBendX = max(-32.0, min(32.0, topBendX + topBendVelX * dtCG))
+            topStretchVelY += ((targetY - topStretchY) * bendK - topStretchVelY * bendDamp) * dtCG
+            topStretchY = max(-8.0, min(16.0, topStretchY + topStretchVelY * dtCG))
+            petView.topBendX = activeFloatIdle ? topBendX : 0
+            petView.topStretchY = activeFloatIdle ? topStretchY : 0
         }
 
         var targetBob: CGFloat = 0
         var targetTilt: CGFloat = 0
         var targetShakeX: CGFloat = 0
         var targetPeekShift: CGFloat = 0
-        var isBlinkingNow: Bool = false
 
         if isDragging {
-            dragVelX *= 0.80
-            dragVelY *= 0.80
-            let velTilt = max(-22.0, min(22.0, -dragVelX * 0.85))
+            dragVelX *= 0.86
+            dragVelY *= 0.86
+            let velTilt = max(-14.0, min(14.0, dragVelX * 0.45))
             let speedMag = min(1.0, hypot(dragVelX, dragVelY) / 28.0)
-            petView.scaleX = springScaleX * (1.0 - speedMag * 0.08)
-            petView.scaleY = springScaleY * (1.0 + speedMag * 0.11)
+            petView.scaleX = springScaleX * (1.0 - speedMag * 0.06)
+            petView.scaleY = springScaleY * (1.0 + speedMag * 0.08)
+
+            // Responsive directional top-flame wind-bend: drags right -> flame whips left; drags left -> flame whips right
+            let signX: CGFloat = dragVelX >= 0 ? -1.0 : 1.0
+            let bendMagX = min(28.0, pow(abs(dragVelX), 0.78) * 3.8)
+            let targetBendX: CGFloat = activeFloatIdle ? (signX * bendMagX) : 0
+            let targetStretchY: CGFloat = activeFloatIdle ? max(-5.0, min(14.0, -dragVelY * 0.45)) : 0
+            stepTopFlameSpring(targetX: targetBendX, targetY: targetStretchY)
 
             if !dragFrames.isEmpty {
-                let idx = frameIndex(count: dragFrames.count, fps: 7.5, pingPong: true)
+                let idx = frameIndex(count: dragFrames.count, fps: 7.2, pingPong: true)
                 petView.currentImage = dragFrames[idx]
                 petView.faceLeft = false
                 targetBob = CGFloat(sin(tick * 13.0) * 1.4)
-                targetTilt = velTilt + CGFloat(sin(tick * 10.0) * 4.5)
+                targetTilt = velTilt + CGFloat(sin(tick * 10.0) * 3.5)
             } else if !danceFrames.isEmpty {
                 let idx = frameIndex(count: danceFrames.count, fps: 5.5, pingPong: false)
                 petView.currentImage = danceFrames[idx]
-                targetTilt = velTilt + CGFloat(sin(tick * 8.0) * 4.0)
+                targetTilt = velTilt + CGFloat(sin(tick * 8.0) * 3.5)
             } else {
                 petView.currentImage = idleFrames.first
-                targetTilt = velTilt + CGFloat(sin(tick * 8.0) * 4.0)
+                targetTilt = velTilt + CGFloat(sin(tick * 8.0) * 3.5)
             }
             smoothBob += (targetBob - smoothBob) * 0.24
             smoothTilt += (targetTilt - smoothTilt) * 0.24
@@ -3145,8 +3403,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             petView.tiltAngle = smoothTilt
             petView.shakeOffsetX = smoothShakeX
             petView.horizontalShift = smoothPeekShift
-            petView.enableCrossFade = true
-            petView.advanceFade(dt: frameDT)
             petView.needsDisplay = true
             syncCrossScreenMirror()
             return
@@ -3173,8 +3429,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         switch state {
         case .idle:
-            isBlinkingNow = evaluateNaturalBlink()
-            if isBlinkingNow {
+            if evaluateNaturalBlink() {
                 petView.currentImage = idleFrames[1]
                 petView.trackEyes = false
             } else {
@@ -3239,8 +3494,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
         case .peek:
-            isBlinkingNow = evaluateNaturalBlink()
-            if isBlinkingNow {
+            if evaluateNaturalBlink() {
                 petView.currentImage = idleFrames[1]
                 petView.trackEyes = false
             } else {
@@ -3443,7 +3697,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
 
-        // 8. 60fps damped Lerp smoothing + cross-fade progression
+        // 8. 60fps damped Lerp smoothing + elastic top-flame recovery (with glide trail)
+        let glideTargetBendX: CGFloat = (activeFloatIdle && abs(glideVelX) > 0.2) ? max(-24.0, min(24.0, -glideVelX * 1.5)) : 0
+        let glideTargetStretchY: CGFloat = (activeFloatIdle && abs(glideVelY) > 0.2) ? max(-5.0, min(10.0, -glideVelY * 0.35)) : 0
+        stepTopFlameSpring(targetX: glideTargetBendX, targetY: glideTargetStretchY)
+
         let lerpRate: CGFloat = (abs(targetShakeX) > 0.1) ? 0.55 : 0.22
         smoothBob += (targetBob - smoothBob) * lerpRate
         smoothTilt += (targetTilt - smoothTilt) * lerpRate
@@ -3453,8 +3711,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         petView.tiltAngle = smoothTilt
         petView.shakeOffsetX = smoothShakeX
         petView.horizontalShift = smoothPeekShift
-        petView.enableCrossFade = (state != .typing && !isBlinkingNow && abs(targetShakeX) <= 0.1)
-        petView.advanceFade(dt: frameDT)
 
         petView.needsDisplay = true
         syncCrossScreenMirror()
@@ -3462,6 +3718,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func syncCrossScreenMirror() {
         guard window != nil, mirrorWindow != nil else { return }
+        if isHiddenForFullscreen {
+            if mirrorWindow.isVisible {
+                mirrorWindow.orderOut(nil)
+            }
+            return
+        }
         let wf = window.frame
         let primaryScreen = window.screen
         guard let otherScreen = NSScreen.screens.first(where: { $0 != primaryScreen && $0.frame.intersects(wf) }) else {
@@ -3477,7 +3739,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
-        mirrorPetView.enableCrossFade = false
         mirrorPetView.currentImage = petView.currentImage
         mirrorPetView.faceLeft = petView.faceLeft
         mirrorPetView.bobOffset = petView.bobOffset
@@ -3486,6 +3747,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         mirrorPetView.tiltAngle = petView.tiltAngle
         mirrorPetView.scaleX = petView.scaleX
         mirrorPetView.scaleY = petView.scaleY
+        mirrorPetView.topBendX = petView.topBendX
+        mirrorPetView.topStretchY = petView.topStretchY
         mirrorPetView.bubbleText = petView.bubbleText
         mirrorPetView.bubbleAlpha = petView.bubbleAlpha
         mirrorPetView.bubbleLiftY = petView.bubbleLiftY
