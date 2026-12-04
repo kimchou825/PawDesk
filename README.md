@@ -10,6 +10,7 @@
 | --- | --- | --- | --- |
 | `kunkun` | 坤坤（经典小黑子） | 🏀 | [查看坤坤皮肤说明与台词列表](assets/skins/kunkun/README.md) |
 | `dimple` | 小酒窝（灵能百分百） | 自定义小酒窝图标 | [查看小酒窝皮肤说明与动作彩蛋](assets/skins/dimple/README.md) |
+| `yui` | 平泽唯（轻音少女） | 自定义呆唯图标 | [查看平泽唯皮肤说明与动作彩蛋](assets/skins/yui/README.md) |
 
 > 欢迎通过皮肤包扩展任意新角色（小猫、小狗、二次元角色等），无需修改代码或重新编译。
 
@@ -101,7 +102,7 @@ open PawDesk.app
 | 路径 | 用途 |
 | --- | --- |
 | `PawDesk.swift` | 窗口渲染、动画状态机、多皮肤加载、情境彩蛋、计时提醒、跨屏寻路、Vision OCR 文字避让、自动更新 |
-| `assets/skins/` | 内置皮肤包目录（内置 `kunkun`、`dimple` 两套皮肤及各自说明文档） |
+| `assets/skins/` | 内置皮肤包目录（内置 `kunkun`、`dimple`、`yui` 三套皮肤及各自说明文档） |
 | `skills/create-pet-skin/SKILL.md` | 给 AI Agent 使用的皮肤包制作与台词审查规范 Skill |
 | `skills/release-notes/SKILL.md` | 给 AI Agent 使用的 GitHub Release 更新公告编写规范 Skill |
 | `build.sh` | 编译、使用本机 `KunKunPet Dev` 证书签名并重启 App |
