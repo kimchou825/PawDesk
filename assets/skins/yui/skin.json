@@ -1,0 +1,205 @@
+{
+  "name": "平泽唯（轻音少女）",
+  "menuBarIcon": "🍰",
+  "menuBarIconImage": "menubar_icon.png",
+  "floatIdle": false,
+  "greeting": "呀吼～今天也一起放课后吧！",
+  "timeGreetings": {
+    "morning": "早呀！今天有草莓蛋糕吗？",
+    "afternoon": "放课后茶时间到啦！",
+    "evening": "辛苦啦，喝杯热红茶吧～",
+    "night": "好困呀…再不睡要变呆啦"
+  },
+  "reminders": {
+    "prefix": "remind_break",
+    "focusPrefix": "remind_focus",
+    "waterQuote": "放课后茶时间，先喝口水呀！",
+    "focusQuote": "辛苦啦！吃块草莓蛋糕歇会儿"
+  },
+  "action1Title": "🍰 吃草莓蛋糕",
+  "action1TriggerHint": "打招呼 / 偶尔馋嘴",
+  "action1Prefix": "cake",
+  "action1Quote": "草莓蛋糕最高！！",
+  "action1Style": "normal",
+  "action1PingPong": true,
+  "action1RandomWeight": 5,
+  "rageTypePrefix": "rage_type",
+  "dragPrefix": "drag",
+  "sleepPrefix": "sleep",
+  "autoSleepSeconds": 60.0,
+  "greetingActionId": "action1",
+  "doubleClickActionId": "guitar",
+  "rapidClickActionId": "shock",
+  "shakeActionId": "shock",
+  "typingBurstActionId": "guitar",
+  "careActionId": "care",
+  "careIntervalMinutes": 30.0,
+  "escapeDoneActionId": "doodle",
+  "extraActions": [
+    {
+      "id": "guitar",
+      "title": "🎸 抱吉太独奏",
+      "triggerHint": "双击 / 狂敲30字",
+      "prefix": "guitar",
+      "frameCount": 4,
+      "fps": 5.2,
+      "duration": 4.4,
+      "style": "normal",
+      "pingPong": true,
+      "randomWeight": 1,
+      "quotes": [
+        "听我的！吉太要大显身手啦",
+        "哼哼～今天的和弦超顺手！",
+        "轻音部演出开始，哒哒哒～"
+      ]
+    },
+    {
+      "id": "shock",
+      "title": "💦 脑袋冒烟宕机",
+      "triggerHint": "连点4次 / 猛摇",
+      "prefix": "shock",
+      "frameCount": 4,
+      "fps": 6.2,
+      "duration": 3.0,
+      "style": "shock",
+      "pingPong": true,
+      "randomWeight": 0,
+      "quotes": [
+        "呜哇！脑袋要烧干啦！",
+        "等等等一下，唯要转晕啦！",
+        "别摇啦，脑容量超载咯！"
+      ]
+    },
+    {
+      "id": "doodle",
+      "title": "😶 灵魂出窍放空",
+      "prefix": "doodle",
+      "frameCount": 1,
+      "fps": 2.0,
+      "duration": 3.2,
+      "style": "calm",
+      "pingPong": false,
+      "randomWeight": 4,
+      "quotes": [
+        "唔…刚才想干嘛来着？",
+        "呼——魂快飘走啦…",
+        "大脑放空中，请稍后再拨"
+      ]
+    },
+    {
+      "id": "care",
+      "title": "🫖 放课后暖心红茶",
+      "triggerHint": "专注满30分钟",
+      "prefix": "care",
+      "frameCount": 2,
+      "fps": 1.4,
+      "duration": 5.0,
+      "style": "calm",
+      "pingPong": false,
+      "randomWeight": 0,
+      "quotes": [
+        "辛苦啦，喝口热红茶歇会儿～",
+        "忙完这阵吃块小蛋糕吧！",
+        "一直盯着屏幕会累的呀～"
+      ]
+    }
+  ],
+  "quotes": [
+    "诶嘿～你也在摸鱼吗？",
+    "总觉得肚子有点饿了呀…",
+    "只要有趣的事，就是好大事！",
+    "吉太今天也在乖乖等我呢",
+    "要是有草莓蛋糕就完美啦！",
+    "小忧做的小点心最好吃啦～",
+    "嗯？这个按钮看起来好好玩",
+    "认真干活的样子好厉害呀！"
+  ],
+  "escapeQuotes": [
+    "哇呀！差点被字压扁啦",
+    "借过借过，呆唯挪个地儿～",
+    "挡到你啦？这就跑开！",
+    "咻——躲到角落里去！"
+  ],
+  "crossScreenQuotes": [
+    "这边屏幕有小蛋糕吗？",
+    "换个地方继续探险咯！",
+    "哒哒哒，溜到这边来啦～"
+  ],
+  "dragQuotes": [
+    "呜哇！别拎着我乱晃呀！",
+    "要掉下来啦！快放我下去～",
+    "双脚离地啦，救命呀小忧！",
+    "把我放回地板上嘛！"
+  ],
+  "shakeQuotes": [
+    "晕晕晕…看到小星星啦！",
+    "别晃啦！蛋糕要摇散架咯",
+    "脑袋像滚筒洗衣机一样！"
+  ],
+  "petQuotes": [
+    "诶嘿嘿～摸头最舒服啦",
+    "发型要被揉乱啦，不过好开心",
+    "再多夸夸我嘛～",
+    "蹭蹭～感觉又充满干劲啦！"
+  ],
+  "startleQuotes": [
+    "哇啊！鼠标飞得好快！",
+    "吓我一跳，差点松手抱吉太",
+    "嗖一下闪过去啦！"
+  ],
+  "peekQuotes": [
+    "盯——是在偷偷吃甜点吗？",
+    "探个头看看你在忙啥～",
+    "诶嘿，被你发现我偷看啦"
+  ],
+  "sleepQuote": "呼噜…草莓蛋糕别跑…zzZ",
+  "wakeQuote": "唔呀！口水没流出来吧？",
+  "skits": [
+    [
+      {
+        "action": "guitar",
+        "duration": 2.8,
+        "quote": "今天也要好好练吉他！"
+      },
+      {
+        "action": "action1",
+        "duration": 3.0,
+        "quote": "练完啦，奖励自己吃蛋糕～"
+      },
+      {
+        "action": "sleep",
+        "duration": 5.5,
+        "quote": "吃饱就困…稍微眯一会儿"
+      }
+    ],
+    [
+      {
+        "action": "action1",
+        "duration": 3.2,
+        "quote": "啊呜一口，草莓最甜啦！"
+      },
+      {
+        "action": "doodle",
+        "duration": 3.0,
+        "quote": "幸福得魂都要飘走咯…"
+      }
+    ],
+    [
+      {
+        "action": "guitar",
+        "duration": 2.6,
+        "quote": "挑战超难的 F 和弦！！"
+      },
+      {
+        "action": "shock",
+        "duration": 2.4,
+        "quote": "呜哇！手指全打结啦！"
+      },
+      {
+        "action": "doodle",
+        "duration": 3.0,
+        "quote": "明天再练吧…先放会儿空"
+      }
+    ]
+  ]
+}
