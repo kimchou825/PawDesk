@@ -414,7 +414,7 @@
 		</data>
 		<key>Resources/assets/skins/yui/README.md</key>
 		<data>
-		wc4kWriVmmNFGc/M7fIZRuSvdMc=
+		d89YW1p2RuHhixnt4/n5Ia7tHZA=
 		</data>
 		<key>Resources/assets/skins/yui/cake_0.png</key>
 		<data>
@@ -479,6 +479,10 @@
 		<key>Resources/assets/skins/yui/idle_0.png</key>
 		<data>
 		HvrKjNcKWAF5jTUhI8V2oYKonHs=
+		</data>
+		<key>Resources/assets/skins/yui/idle_0_eyes.png</key>
+		<data>
+		vkqtLSFeVLNngNi0SPZL/Fgwwgw=
 		</data>
 		<key>Resources/assets/skins/yui/idle_1.png</key>
 		<data>
@@ -586,7 +590,7 @@
 		</data>
 		<key>Resources/assets/skins/yui/skin.json</key>
 		<data>
-		i4ywl1JZxVdDwJIew2+ZmcYup4k=
+		lVattxu0qAA16RtJdM4PkRapODI=
 		</data>
 		<key>Resources/assets/skins/yui/sleep_0.png</key>
 		<data>
@@ -1349,7 +1353,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			TC7sGVDt2qO8mC/3pkYQxGos66W8aO/FvtnWJQb4axY=
+			cZo6S1asZgy/85xgAk/wXKv5CXKQqjmf1KeI9uN2e1g=
 			</data>
 		</dict>
 		<key>Resources/assets/skins/yui/cake_0.png</key>
@@ -1462,6 +1466,13 @@
 			<key>hash2</key>
 			<data>
 			vZcr6I5VfG8KcS61rootZrZRk2qcJouS+enU98xYDK0=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/yui/idle_0_eyes.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			3964Hx8iVWL5Ds36392vvMW7bXov6AfUPNBuaL6Miwg=
 			</data>
 		</dict>
 		<key>Resources/assets/skins/yui/idle_1.png</key>
@@ -1650,7 +1661,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			U5tSnL1m1LIMqB2kEbaDBhK6XS670eIVrEHGzffIOmg=
+			y5czp6ltO+H9ELJXPcVKS22iy7knnaA+ALU0eYQhQJM=
 			</data>
 		</dict>
 		<key>Resources/assets/skins/yui/sleep_0.png</key>

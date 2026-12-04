@@ -9,6 +9,7 @@ struct SkinEyeConfig: Codable {
     var pupilSize: [Double]? // [w, h] on 256x256 canvas
     var leftClip: [Double]?  // Optional [x, y, w, h] sclera clip rect on 256x256 canvas (top-left origin)
     var rightClip: [Double]? // Optional [x, y, w, h] sclera clip rect on 256x256 canvas (top-left origin)
+    var pupilColor: String?  // Optional: "dark" (default) | "white" (for inverted white-dot anime eyes)
 }
 
 struct SkinExtraActionConfig: Codable {
@@ -110,7 +111,12 @@ struct SkinConfig: Codable {
     var extraActions: [SkinExtraActionConfig]?
     var dragPrefix: String?
     var dragQuotes: [String]?
+    var typePrefix: String?          // Optional custom typing frame prefix (default "type", up to 4 frames)
     var rageTypePrefix: String?
+    var rageComboThreshold: Int?     // Optional combo threshold to ignite rage typing (default 100)
+    var rageComboQuote: String?      // Optional custom bubble quote when hitting rage combo
+    var typingParticles: [String]?   // Optional floating symbols while typing (e.g. ["♪", "♫"])
+    var rageTypingParticles: [String]? // Optional floating symbols during rage typing (e.g. ["🔥", "♫", "⚡"])
     var shakeQuotes: [String]?
     var sleepPrefix: String?
     var sleepQuote: String?
@@ -171,6 +177,19 @@ enum ActivityLevel: String, CaseIterable {
     }
 }
 
+struct FloatingParticle {
+    var symbol: String
+    var normX: CGFloat   // 0..1 relative to imgRect width
+    var normY: CGFloat   // 0..1 relative to imgRect height
+    var vx: CGFloat      // pts/sec
+    var vy: CGFloat      // pts/sec
+    var swayPhase: Double
+    var age: Double
+    var maxAge: Double
+    var color: NSColor
+    var fontSize: CGFloat
+}
+
 class PetView: NSView {
     var currentImage: NSImage?
     var faceLeft: Bool = false
@@ -191,7 +210,9 @@ class PetView: NSView {
     var eyeConfig: SkinEyeConfig? = nil
     var isTyping: Bool = false
     var typingHand: Int = 0 // 0 = left paw down, 1 = right paw down
-    var rageComboCount: Int = 0 // >= 100 triggers flaming rage-typing badge
+    var rageComboCount: Int = 0 // >= rageComboThreshold triggers flaming rage-typing badge
+    var rageComboThreshold: Int = 100
+    var particles: [FloatingParticle] = []
     // Cross-screen mirror rendering support (draws the clipped half on the adjacent monitor)
     var virtualBoundsSize: NSSize? = nil
     var virtualWinOrigin: NSPoint? = nil
@@ -245,7 +266,11 @@ class PetView: NSView {
             }
         }
 
-        if rageComboCount >= 100 {
+        if !particles.isEmpty {
+            drawFloatingParticles(near: imgRect)
+        }
+
+        if rageComboCount >= rageComboThreshold {
             drawRageComboBadge(count: rageComboCount, near: imgRect, in: drawBounds)
         }
 
@@ -255,6 +280,32 @@ class PetView: NSView {
             drawSpeechBubble(text: text, in: drawBounds, alpha: bubbleAlpha, liftY: bubbleLiftY)
         }
         NSGraphicsContext.restoreGraphicsState()
+    }
+
+    private func drawFloatingParticles(near imgRect: NSRect) {
+        for p in particles {
+            let progress = max(0.0, min(1.0, p.age / max(0.05, p.maxAge)))
+            let fadeIn = min(1.0, progress / 0.16)
+            let fadeOut = progress > 0.58 ? max(0.0, (1.0 - progress) / 0.42) : 1.0
+            let alpha = CGFloat(fadeIn * fadeOut)
+            if alpha <= 0.02 { continue }
+
+            let sway = CGFloat(sin(p.age * 5.2 + p.swayPhase) * 4.5)
+            let px = imgRect.minX + p.normX * imgRect.width + p.vx * CGFloat(p.age) + sway
+            let py = imgRect.minY + p.normY * imgRect.height + p.vy * CGFloat(p.age)
+            let shadow = NSShadow()
+            shadow.shadowColor = NSColor.black.withAlphaComponent(0.35 * alpha)
+            shadow.shadowBlurRadius = 2.0
+            shadow.shadowOffset = NSSize(width: 0, height: -0.8)
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: p.fontSize, weight: .bold),
+                .foregroundColor: p.color.withAlphaComponent(alpha),
+                .shadow: shadow
+            ]
+            let s = NSAttributedString(string: p.symbol, attributes: attrs)
+            let sz = s.size()
+            s.draw(at: NSPoint(x: px - sz.width / 2, y: py - sz.height / 2))
+        }
     }
 
     private func drawRageComboBadge(count: Int, near imgRect: NSRect, in canvasBounds: NSRect) {
@@ -391,7 +442,11 @@ class PetView: NSView {
         transform.translateX(by: -cx, yBy: -anchorY)
         transform.concat()
 
-        NSColor(calibratedRed: 0.10, green: 0.09, blue: 0.09, alpha: 1.0).setFill()
+        if eyeConfig?.pupilColor?.lowercased() == "white" {
+            NSColor.white.setFill()
+        } else {
+            NSColor(calibratedRed: 0.10, green: 0.09, blue: 0.09, alpha: 1.0).setFill()
+        }
 
         for eye in eyes {
             let nx = faceLeft ? (1.0 - eye.nx) : eye.nx
@@ -821,6 +876,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var activePeekQuotes: [String] = []
     var activeSkits: [[SkinSkitStepConfig]] = []
     var activeFloatIdle: Bool = false
+    var activeRageThreshold: Int = 100
+    var activeRageQuote: String = "🔥 100 连击！键盘冒火啦！"
+    var activeTypingParticles: [String] = []
+    var activeRageParticles: [String] = []
     var recentKeyTimes: [Date] = []
     var pendingTypingBurst: Bool = false
     // Daily typing & slack (摸鱼) stats (persisted per calendar day in UserDefaults)
@@ -832,7 +891,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var todaySlackSeconds: Double = 0
     private var wpmKeyTimes: [Date] = []
     private var currentCombo: Int = 0
+    private var typeFrameIndex: Int = 0
     private var rageFrameIndex: Int = 0
+    private var typingParticleCounter: Int = 0
     private var lastKeyPressTime: Date = .distantPast
     private var lastHumanActivityTime: Date = Date()
     private var lastObservedMousePos: NSPoint = .zero
@@ -866,6 +927,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         loadAssets(skinID: savedSkin)
         setupWindow()
         petView.eyeConfig = availableSkins.first(where: { $0.id == currentSkinID })?.config?.eyes
+        petView.rageComboThreshold = activeRageThreshold
         setupStatusBar()
         setupKeyboardMonitor()
         setupAIMonitor()
@@ -1061,17 +1123,24 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         lastKeyPressTime = now
         if currentCombo > todayMaxCombo { todayMaxCombo = currentCombo }
+        if !typeFrames.isEmpty {
+            typeFrameIndex = (typeFrameIndex + 1) % typeFrames.count
+        }
         if !rageTypeFrames.isEmpty {
             rageFrameIndex = (rageFrameIndex + 1) % rageTypeFrames.count
         }
-        if currentCombo == 100 {
-            showBubble("🔥 100 连击！键盘冒火啦！", duration: 2.5)
+        let isRage = currentCombo >= activeRageThreshold
+        let isWarmup = !isRage && currentCombo >= max(15, activeRageThreshold / 2)
+        if currentCombo == activeRageThreshold {
+            showBubble(activeRageQuote, duration: 2.5)
         }
 
-        setState(.typing, springPop: wasSleeping || wasPeeking || currentCombo == 100)
-        triggerSpringImpulse(sx: currentCombo >= 100 ? 0.055 : 0.032, sy: currentCombo >= 100 ? -0.055 : -0.032)
-        typingEndTime = now.addingTimeInterval(currentCombo >= 100 ? 1.0 : 0.7)
+        setState(.typing, springPop: wasSleeping || wasPeeking || currentCombo == activeRageThreshold)
+        let strumImpulse: CGFloat = isRage ? 0.062 : (isWarmup ? 0.046 : 0.036)
+        triggerSpringImpulse(sx: strumImpulse, sy: -strumImpulse)
+        typingEndTime = now.addingTimeInterval(isRage ? 1.25 : 0.95)
         actionEndTime = nil
+        spawnTypingParticleIfNeeded(isRage: isRage, isWarmup: isWarmup)
 
         // Track typing burst (30+ keystrokes within 8 seconds) for Easter-egg trigger
         if activeTypingBurstActionId != nil {
@@ -1084,6 +1153,43 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if wasSleeping && !activeWakeQuote.isEmpty {
             showBubble(activeWakeQuote, duration: 1.8)
+        }
+    }
+
+    private func spawnTypingParticleIfNeeded(isRage: Bool, isWarmup: Bool) {
+        guard petView != nil else { return }
+        let pool = isRage ? activeRageParticles : activeTypingParticles
+        guard !pool.isEmpty else { return }
+        typingParticleCounter += 1
+        let stride = isRage ? 2 : (isWarmup ? 2 : 3)
+        guard typingParticleCounter % stride == 0 else { return }
+        let sym = pool.randomElement() ?? "♪"
+        let colors: [NSColor] = isRage
+            ? [
+                NSColor(calibratedRed: 1.0, green: 0.44, blue: 0.14, alpha: 1.0),
+                NSColor(calibratedRed: 1.0, green: 0.78, blue: 0.16, alpha: 1.0),
+                NSColor(calibratedRed: 1.0, green: 0.28, blue: 0.36, alpha: 1.0)
+            ]
+            : [
+                NSColor(calibratedRed: 1.0, green: 0.42, blue: 0.62, alpha: 1.0),
+                NSColor(calibratedRed: 0.98, green: 0.68, blue: 0.18, alpha: 1.0),
+                NSColor(calibratedRed: 0.34, green: 0.74, blue: 0.98, alpha: 1.0)
+            ]
+        let p = FloatingParticle(
+            symbol: sym,
+            normX: CGFloat.random(in: 0.62...0.92),
+            normY: CGFloat.random(in: 0.56...0.80),
+            vx: CGFloat.random(in: -6.0...12.0),
+            vy: CGFloat.random(in: isRage ? 30.0...44.0 : 22.0...32.0),
+            swayPhase: Double.random(in: 0...(Double.pi * 2)),
+            age: 0,
+            maxAge: isRage ? 0.95 : 1.15,
+            color: colors.randomElement() ?? .systemPink,
+            fontSize: isRage ? CGFloat.random(in: 12.5...15.0) : CGFloat.random(in: 11.5...13.8)
+        )
+        petView.particles.append(p)
+        if petView.particles.count > 10 {
+            petView.particles.removeFirst(petView.particles.count - 10)
         }
     }
 
@@ -1162,7 +1268,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         idleFrames = loadSeq("idle", count: 2)
         idleEyesImg = NSImage(contentsOfFile: "\(assetsDir)/idle_0_eyes.png")
-        typeFrames = loadSeq("type", count: 2)
+        let typePref = activeSkin?.config?.typePrefix ?? "type"
+        typeFrames = loadSeq(typePref, count: 4)
         rageTypeFrames = loadSeq(activeSkin?.config?.rageTypePrefix ?? "rage_type", count: 4)
         // Side-walk artwork faces left. Normalize it to the renderer's right-facing baseline.
         walkFrames = loadSeq("walk", count: 4).map { image in
@@ -1260,6 +1367,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         activePeekQuotes = cfg?.peekQuotes ?? []
         activeSkits = cfg?.skits ?? []
         activeFloatIdle = cfg?.floatIdle ?? false
+        activeRageThreshold = max(10, cfg?.rageComboThreshold ?? 100)
+        activeRageQuote = cfg?.rageComboQuote ?? "🔥 \(activeRageThreshold) 连击！键盘冒火啦！"
+        activeTypingParticles = cfg?.typingParticles ?? []
+        activeRageParticles = cfg?.rageTypingParticles ?? []
+        typeFrameIndex = 0
+        rageFrameIndex = 0
+        typingParticleCounter = 0
         quotes = cfg?.quotes ?? []
         escapeQuotes = cfg?.escapeQuotes ?? []
         crossScreenQuotes = cfg?.crossScreenQuotes ?? []
@@ -1290,6 +1404,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             petView.clearWarpCache()
             mirrorPetView?.clearWarpCache()
             petView.eyeConfig = cfg?.eyes
+            petView.rageComboThreshold = activeRageThreshold
+            petView.particles.removeAll()
             petView.topBendX = 0
             petView.topStretchY = 0
             petView.currentImage = idleEyesImg ?? idleFrames.first
@@ -3314,11 +3430,31 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         springScaleX = max(0.76, min(1.26, springScaleX + springVelX * dtCG))
         springScaleY = max(0.76, min(1.26, springScaleY + springVelY * dtCG))
 
+        // Organic breathing + subtle grounded walk / typing groove scale
         let breathFreq = (state == .sleep) ? 1.55 : 2.35
-        let breathAmp: CGFloat = (state == .idle || state == .sleep || state == .peek) ? 0.016 : 0.0
+        let breathAmp: CGFloat = (state == .idle || state == .sleep || state == .peek) ? 0.022 : 0.0
         let breath = CGFloat(sin(tick * breathFreq)) * breathAmp
-        petView.scaleX = springScaleX * (1.0 - breath * 0.6)
-        petView.scaleY = springScaleY * (1.0 + breath)
+        var liveScaleX: CGFloat = 1.0 - breath * 0.62
+        var liveScaleY: CGFloat = 1.0 + breath
+        if state == .walk && !activeFloatIdle {
+            let strideWave = CGFloat(abs(sin(tick * 6.4 * .pi / 2.0))) - 0.5
+            liveScaleX *= (1.0 - strideWave * 0.036)
+            liveScaleY *= (1.0 + strideWave * 0.044)
+        } else if state == .typing {
+            let beatAmp: CGFloat = currentCombo >= activeRageThreshold ? 0.032 : (currentCombo >= max(15, activeRageThreshold / 2) ? 0.026 : 0.018)
+            liveScaleX *= (typingHand == 0 ? (1.0 + beatAmp) : (1.0 - beatAmp * 0.65))
+            liveScaleY *= (typingHand == 0 ? (1.0 - beatAmp * 0.85) : (1.0 + beatAmp * 0.85))
+        }
+        petView.scaleX = springScaleX * liveScaleX
+        petView.scaleY = springScaleY * liveScaleY
+
+        // Advance floating particles (musical notes / sparks)
+        if !petView.particles.isEmpty {
+            for i in petView.particles.indices {
+                petView.particles[i].age += frameDT
+            }
+            petView.particles.removeAll { $0.age >= $0.maxAge }
+        }
 
         // 3. Post-drag / startle release inertia glide with soft screen-edge bounce
         if !isDragging && (abs(glideVelX) > 0.15 || abs(glideVelY) > 0.15) {
@@ -3600,8 +3736,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 targetBob = CGFloat(sin(tick * 2.4) * 3.0) + curiousBob
                 targetTilt = CGFloat(sin(tick * 1.5) * 1.2) + curiousTilt
             } else {
-                targetBob = curiousBob * 0.4
-                targetTilt = curiousTilt * 0.85
+                let idleBreathWave = CGFloat(sin(tick * 2.35))
+                let idleSway = CGFloat(sin(tick * 1.15) * 1.45)
+                targetBob = curiousBob * 0.45 + (idleBreathWave + 1.0) * 0.65
+                targetTilt = curiousTilt * 0.85 + idleSway
             }
 
             // Periodic care Easter egg (e.g. every 30 min of active use)
@@ -3654,11 +3792,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             targetTilt = peekOnRightEdge ? 11.0 : -11.0
             targetBob = activeFloatIdle ? CGFloat(sin(tick * 2.1) * 2.2) : 0
         case .walk:
-            let idx = frameIndex(count: walkFrames.count, fps: 5.0, pingPong: false)
+            let walkFPS = activeFloatIdle ? 5.0 : 6.4
+            let idx = frameIndex(count: walkFrames.count, fps: walkFPS, pingPong: false)
             petView.currentImage = walkFrames.isEmpty ? nil : walkFrames[idx]
             targetBob = activeFloatIdle
                 ? CGFloat(sin(tick * 4.2) * 3.0)
-                : CGFloat(abs(sin(tick * 4.5)) * 1.5)
+                : CGFloat(abs(sin(tick * walkFPS * .pi / 2.0)) * 2.9)
 
             // 1. Escaping text or cross-screen summoned path (60fps step)
             if isEscapingText, let target = escapeTarget {
@@ -3688,7 +3827,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     origin.y += (dy / dist) * speed
                     if abs(dy) > abs(dx) {
                         let frames = dy > 0 ? moveUpFrames : moveDownFrames
-                        let fIdx = frameIndex(count: frames.count, fps: 5.0, pingPong: false)
+                        let fIdx = frameIndex(count: frames.count, fps: walkFPS, pingPong: false)
                         petView.currentImage = frames.isEmpty ? idleFrames.first : frames[fIdx]
                         petView.faceLeft = false
                     } else {
@@ -3730,7 +3869,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     direction = dx >= 0 ? 1.0 : -1.0
                     if abs(dy) > abs(dx) * 1.15 && !(dy > 0 ? moveUpFrames : moveDownFrames).isEmpty {
                         let frames = dy > 0 ? moveUpFrames : moveDownFrames
-                        let fIdx = frameIndex(count: frames.count, fps: 5.0, pingPong: false)
+                        let fIdx = frameIndex(count: frames.count, fps: walkFPS, pingPong: false)
                         petView.currentImage = frames[fIdx]
                         petView.faceLeft = false
                     } else {
@@ -3800,23 +3939,25 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             targetBob = CGFloat(sin(tick * 1.45) * 2.4)
             targetTilt = CGFloat(sin(tick * 0.95) * 2.2)
         case .typing:
-            if currentCombo >= 100 {
+            let isRage = currentCombo >= activeRageThreshold
+            let isWarmup = !isRage && currentCombo >= max(15, activeRageThreshold / 2)
+            if isRage {
                 petView.rageComboCount = currentCombo
-                targetShakeX = CGFloat(sin(tick * 42.0) * 2.0)
+                targetShakeX = CGFloat(sin(tick * 42.0) * 2.2)
                 if !rageTypeFrames.isEmpty {
                     let idx = rageFrameIndex % rageTypeFrames.count
                     petView.currentImage = rageTypeFrames[idx]
                     petView.trackEyes = false
                     petView.isTyping = false
-                    targetBob = (typingHand == 0 ? 2.4 : 0.0)
-                    targetTilt = CGFloat(sin(tick * 28.0) * 1.8)
+                    targetBob = (typingHand == 0 ? 3.2 : 0.4)
+                    targetTilt = CGFloat(sin(tick * 26.0) * 3.2)
                 } else if !typeFrames.isEmpty {
-                    let idx = typingHand % typeFrames.count
+                    let idx = typeFrameIndex % typeFrames.count
                     petView.currentImage = typeFrames[idx]
                     petView.trackEyes = false
                     petView.isTyping = false
-                    targetBob = (typingHand == 0 ? 2.4 : 0.0)
-                    targetTilt = CGFloat(sin(tick * 28.0) * 2.0)
+                    targetBob = (typingHand == 0 ? 3.0 : 0.4)
+                    targetTilt = CGFloat(sin(tick * 28.0) * 2.6)
                 } else {
                     petView.currentImage = idleEyesImg ?? idleFrames.first
                     petView.trackEyes = (idleEyesImg != nil)
@@ -3828,12 +3969,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             } else {
                 petView.rageComboCount = 0
                 if !typeFrames.isEmpty {
-                    let idx = typingHand % typeFrames.count
+                    let idx = typeFrameIndex % typeFrames.count
                     petView.currentImage = typeFrames[idx]
                     petView.trackEyes = false
                     petView.isTyping = false
-                    targetBob = (typingHand == 0 ? 1.5 : 0.0)
-                    targetTilt = 0
+                    if isWarmup {
+                        targetBob = (typingHand == 0 ? 3.0 : 0.5)
+                        targetTilt = CGFloat(sin(tick * 15.0) * 4.2)
+                        targetShakeX = CGFloat(sin(tick * 26.0) * 0.65)
+                    } else {
+                        targetBob = (typingHand == 0 ? 2.1 : 0.3)
+                        targetTilt = CGFloat(sin(tick * 9.5) * 2.6) + (typingHand == 0 ? -1.4 : 1.4)
+                    }
                 } else {
                     petView.currentImage = idleEyesImg ?? idleFrames.first
                     petView.trackEyes = (idleEyesImg != nil)
@@ -3907,6 +4054,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         mirrorPetView.isTyping = petView.isTyping
         mirrorPetView.typingHand = petView.typingHand
         mirrorPetView.rageComboCount = petView.rageComboCount
+        mirrorPetView.rageComboThreshold = petView.rageComboThreshold
+        mirrorPetView.particles = petView.particles
         mirrorPetView.virtualBoundsSize = wf.size
         mirrorPetView.virtualWinOrigin = wf.origin
         mirrorPetView.renderOffset = NSPoint(x: wf.minX - inter.minX, y: wf.minY - inter.minY)
