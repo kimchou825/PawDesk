@@ -2249,16 +2249,23 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func tryDockAtScreenEdgeIfNear(releaseVelX: CGFloat) -> Bool {
-        guard let screen = (window.screen ?? NSScreen.main) else { return false }
+        let mouseLoc = NSEvent.mouseLocation
+        guard let screen = (NSScreen.screens.first(where: { $0.frame.contains(mouseLoc) }) ?? window.screen ?? NSScreen.main) else {
+            return false
+        }
         let v = screen.visibleFrame
-        let petMidX = window.frame.midX
+        let wf = window.frame
+        let petMidX = wf.midX
         let distLeft = petMidX - v.minX
         let distRight = v.maxX - petMidX
+        let mouseDistLeft = mouseLoc.x - v.minX
+        let mouseDistRight = v.maxX - mouseLoc.x
+        let nearEdgeThreshold = max(petSize * 0.85, wf.width * 0.58)
 
         let nearLeft = !hasAdjacentScreen(onRight: false, from: screen)
-            && (distLeft <= petSize * 0.62 || (releaseVelX < -3.5 && distLeft <= petSize * 1.15))
+            && (wf.minX <= v.minX + 26 || mouseDistLeft <= 56 || distLeft <= nearEdgeThreshold || (releaseVelX < -3.0 && distLeft <= nearEdgeThreshold + 55))
         let nearRight = !hasAdjacentScreen(onRight: true, from: screen)
-            && (distRight <= petSize * 0.62 || (releaseVelX > 3.5 && distRight <= petSize * 1.15))
+            && (wf.maxX >= v.maxX - 26 || mouseDistRight <= 56 || distRight <= nearEdgeThreshold || (releaseVelX > 3.0 && distRight <= nearEdgeThreshold + 55))
 
         if nearLeft && (!nearRight || distLeft <= distRight) {
             enterDockedEdgePeek(onRight: false, on: screen, docked: true, showQuote: true)
@@ -3324,8 +3331,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let petCenterY = window.frame.minY + 6 + petSize * 0.48
         let dist = hypot(mouse.x - petCenterX, mouse.y - petCenterY)
 
-        // 1. Edge-peek pop-out when the user brings the cursor near the peeking pet
-        if state == .peek && dist < 145 {
+        // 1. Edge-peek pop-out when the user brings the cursor near an AUTONOMOUS peeking pet
+        // (NEVER pop out user-docked edge peeks on hover — those stay tucked until clicked or dragged out!)
+        if state == .peek && !isDockedAtEdge && dist < 145 {
             peekEndTime = nil
             lastActivityTime = now
             setState(.idle)
@@ -3937,10 +3945,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             petView.faceLeft = false
             // Tuck body & legs cleanly behind screen edge, leaning cute head into the screen!
-            let edgeOffset = (window.frame.width - petSize) / 2.0 + petSize * 0.56
+            let edgeOffset = (window.frame.width - petSize) / 2.0 + petSize * 0.42
             targetPeekShift = peekOnRightEdge ? edgeOffset : -edgeOffset
             let peekBreath = CGFloat(sin(tick * 2.1))
-            targetTilt = (peekOnRightEdge ? 25.0 : -25.0) + peekBreath * 1.6
+            targetTilt = (peekOnRightEdge ? 24.0 : -24.0) + peekBreath * 1.6
             targetBob = activeFloatIdle ? (peekBreath * 2.4) : ((peekBreath + 1.0) * 0.8)
         case .walk:
             let walkFPS = activeFloatIdle ? 5.0 : 6.4
@@ -4152,7 +4160,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         smoothBob += (targetBob - smoothBob) * lerpRate
         smoothTilt += (targetTilt - smoothTilt) * lerpRate
         smoothShakeX += (targetShakeX - smoothShakeX) * 0.55
-        smoothPeekShift += (targetPeekShift - smoothPeekShift) * 0.16
+        smoothPeekShift += (targetPeekShift - smoothPeekShift) * 0.24
         petView.bobOffset = smoothBob
         petView.tiltAngle = smoothTilt
         petView.shakeOffsetX = smoothShakeX
