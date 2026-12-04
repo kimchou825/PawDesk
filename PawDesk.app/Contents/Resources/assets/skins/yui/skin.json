@@ -39,7 +39,7 @@
   },
   "dragPrefix": "drag",
   "sleepPrefix": "sleep",
-  "autoSleepSeconds": 60.0,
+  "autoSleepSeconds": 180.0,
   "greetingActionId": "action1",
   "doubleClickActionId": "guitar",
   "rapidClickActionId": "shock",

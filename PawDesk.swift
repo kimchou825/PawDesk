@@ -170,9 +170,9 @@ enum ActivityLevel: String, CaseIterable {
 
     var idleWaitRange: ClosedRange<Double> {
         switch self {
-        case .quiet: return 40.0...70.0
-        case .normal: return 11.0...22.0
-        case .lively: return 6.0...12.0
+        case .quiet: return 30.0...55.0
+        case .normal: return 7.0...14.0
+        case .lively: return 4.0...8.5
         }
     }
 }
@@ -791,6 +791,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var wanderStartDist: CGFloat = 1.0
     var peekOnRightEdge: Bool = true
     var peekEndTime: Date? = nil
+    var isDockedAtEdge: Bool = false
+    var wasPeekingAtMouseDown: Bool = false
+    var wasTossedByUser: Bool = false
+    var autoNapWakeTime: Date? = nil
     var direction: CGFloat = 1.0
     var tick: Double = 0
     let frameDT: Double = 1.0 / 60.0
@@ -1103,9 +1107,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         rolloverDailyStatsIfNeeded(at: now)
         lastActivityTime = now
         lastHumanActivityTime = now
-        skitQueue.removeAll()
-        wanderTarget = nil
-        typingHand = 1 - typingHand
+        autoNapWakeTime = nil
 
         // Daily keystroke count, sliding-window peak WPM (5 chars = 1 word), and combo
         todayKeyCount += 1
@@ -1123,6 +1125,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         lastKeyPressTime = now
         if currentCombo > todayMaxCombo { todayMaxCombo = currentCombo }
+
+        // If user intentionally tucked the pet into the screen edge, keep her quietly peeking out of the way
+        if isDockedAtEdge && state == .peek {
+            return
+        }
+
+        skitQueue.removeAll()
+        wanderTarget = nil
+        typingHand = 1 - typingHand
         if !typeFrames.isEmpty {
             typeFrameIndex = (typeFrameIndex + 1) % typeFrames.count
         }
@@ -1384,6 +1395,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         skitQueue.removeAll()
         wanderTarget = nil
         peekEndTime = nil
+        isDockedAtEdge = false
+        autoNapWakeTime = nil
         pendingTypingBurst = false
 
         // If currently playing a special action that the new skin doesn't have, reset to idle
@@ -1480,11 +1493,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             switch event.type {
             case .leftMouseDown:
                 self.lastActivityTime = Date()
+                self.lastHumanActivityTime = Date()
+                self.autoNapWakeTime = nil
                 self.skitQueue.removeAll()
                 self.wanderTarget = nil
                 self.peekEndTime = nil
                 self.glideVelX = 0
                 self.glideVelY = 0
+                self.wasTossedByUser = false
+                self.wasPeekingAtMouseDown = (self.state == .peek)
                 self.isDragging = true
                 self.movedDuringDrag = false
                 self.dragQuoteShown = false
@@ -1497,7 +1514,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.dragShakeCount = 0
                 self.dragVelX = 0
                 self.dragVelY = 0
-                if self.state == .peek { self.setState(.idle) }
                 self.triggerSpringImpulse(sx: 0.08, sy: -0.08)
             case .leftMouseDragged:
                 if self.isDragging {
@@ -1511,6 +1527,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     let dy = cur.y - self.dragStartMouse.y
                     if hypot(dx, dy) > 4 {
                         self.movedDuringDrag = true
+                        if self.state == .peek || self.isDockedAtEdge {
+                            self.isDockedAtEdge = false
+                            self.peekEndTime = nil
+                            self.setState(.idle, springPop: false)
+                        }
                         if !self.dragQuoteShown, let dq = self.activeDragQuotes.randomElement(), !dq.isEmpty {
                             self.dragQuoteShown = true
                             self.showBubble(dq, duration: 2.2)
@@ -1532,11 +1553,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if self.isDragging {
                     self.isDragging = false
                     self.lastActivityTime = Date()
+                    self.lastHumanActivityTime = Date()
                     if !self.movedDuringDrag {
                         self.handleLeftClick()
+                    } else if self.tryDockAtScreenEdgeIfNear(releaseVelX: self.dragVelX) {
+                        // Snapped cleanly into screen-edge head-peek!
                     } else {
-                        self.glideVelX = max(-15, min(15, self.dragVelX * 0.50))
-                        self.glideVelY = max(-15, min(15, self.dragVelY * 0.50))
+                        self.wasTossedByUser = true
+                        self.glideVelX = max(-18, min(18, self.dragVelX * 0.55))
+                        self.glideVelY = max(-18, min(18, self.dragVelY * 0.55))
                         self.triggerSpringImpulse(sx: 0.14, sy: -0.14)
                         if self.dragShakeCount >= 3, self.triggerActionById(self.activeShakeActionId, showQuote: self.activeShakeQuotes.isEmpty) {
                             self.dragShakeCount = 0
@@ -2189,42 +2214,105 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return advanceSkitIfNeeded()
     }
 
+    private func hasAdjacentScreen(onRight: Bool, from screen: NSScreen) -> Bool {
+        let sf = screen.frame
+        let probe = NSPoint(x: onRight ? sf.maxX + 20 : sf.minX - 20, y: window.frame.midY)
+        return NSScreen.screens.contains { $0 != screen && $0.frame.contains(probe) }
+    }
+
+    private func enterDockedEdgePeek(onRight: Bool, on screen: NSScreen, docked: Bool = true, showQuote: Bool = true) {
+        let v = screen.visibleFrame
+        let targetX = onRight ? (v.maxX - window.frame.width) : v.minX
+        let targetY = max(v.minY + 12, min(v.maxY - window.frame.height - 12, window.frame.origin.y))
+        window.setFrameOrigin(NSPoint(x: targetX, y: targetY))
+        peekOnRightEdge = onRight
+        isDockedAtEdge = docked
+        peekEndTime = docked ? nil : Date().addingTimeInterval(Double.random(in: 10.0...16.0))
+        wanderTarget = nil
+        isEscapingText = false
+        escapeTarget = nil
+        glideVelX = 0
+        glideVelY = 0
+        wasTossedByUser = false
+        skitQueue.removeAll()
+        autoNapWakeTime = nil
+        setState(.peek, springPop: false)
+        triggerSpringImpulse(sx: -0.09, sy: 0.10)
+        if showQuote {
+            if let pq = activePeekQuotes.randomElement(), !pq.isEmpty {
+                showBubble(pq, duration: 2.6)
+            } else {
+                showBubble("探个头看看你在忙啥～", duration: 2.4)
+            }
+        }
+        syncCrossScreenMirror()
+    }
+
+    private func tryDockAtScreenEdgeIfNear(releaseVelX: CGFloat) -> Bool {
+        guard let screen = (window.screen ?? NSScreen.main) else { return false }
+        let v = screen.visibleFrame
+        let petMidX = window.frame.midX
+        let distLeft = petMidX - v.minX
+        let distRight = v.maxX - petMidX
+
+        let nearLeft = !hasAdjacentScreen(onRight: false, from: screen)
+            && (distLeft <= petSize * 0.62 || (releaseVelX < -3.5 && distLeft <= petSize * 1.15))
+        let nearRight = !hasAdjacentScreen(onRight: true, from: screen)
+            && (distRight <= petSize * 0.62 || (releaseVelX > 3.5 && distRight <= petSize * 1.15))
+
+        if nearLeft && (!nearRight || distLeft <= distRight) {
+            enterDockedEdgePeek(onRight: false, on: screen, docked: true, showQuote: true)
+            return true
+        }
+        if nearRight {
+            enterDockedEdgePeek(onRight: true, on: screen, docked: true, showQuote: true)
+            return true
+        }
+        return false
+    }
+
     private func startEdgePeek() {
         guard let screen = (window.screen ?? NSScreen.main) else { return }
         let v = screen.visibleFrame
         let cur = window.frame.origin
-        let goRight = (cur.x + window.frame.width / 2) >= v.midX
+        let canRight = !hasAdjacentScreen(onRight: true, from: screen)
+        let canLeft = !hasAdjacentScreen(onRight: false, from: screen)
+        guard canRight || canLeft else { startSmoothWander(); return }
+        let goRight = canRight && (!canLeft || (cur.x + window.frame.width / 2) >= v.midX)
         peekOnRightEdge = goRight
-        let edgeX = goRight ? (v.maxX - window.frame.width + petSize * 0.14) : (v.minX - petSize * 0.14)
+        isDockedAtEdge = false
+        let edgeX = goRight ? (v.maxX - window.frame.width) : v.minX
         let edgeY = max(v.minY + 30, min(v.maxY - window.frame.height - 60, cur.y + CGFloat.random(in: -55...75)))
         wanderTarget = NSPoint(x: edgeX, y: edgeY)
         wanderStartDist = max(1, hypot(edgeX - cur.x, edgeY - cur.y))
         setState(.walk)
-        peekEndTime = Date().addingTimeInterval(Double.random(in: 12.0...22.0))
-        nextIdleWalkSwitch = Date().addingTimeInterval(20.0)
+        peekEndTime = Date().addingTimeInterval(Double.random(in: 10.0...16.0))
+        nextIdleWalkSwitch = Date().addingTimeInterval(18.0)
     }
 
     private func startSmoothWander() {
         guard !walkFrames.isEmpty, let screen = (window.screen ?? NSScreen.main) else { return }
         let v = screen.visibleFrame
         let cur = window.frame.origin
-        var dx = CGFloat.random(in: 130...340) * (Bool.random() ? 1.0 : -1.0)
+        var dx = CGFloat.random(in: 140...380) * (Bool.random() ? 1.0 : -1.0)
         var targetX = cur.x + dx
-        if targetX < v.minX + 10 || targetX > v.maxX - window.frame.width - 10 {
+        if targetX < v.minX + 16 || targetX > v.maxX - window.frame.width - 16 {
             dx = -dx
-            targetX = max(v.minX + 10, min(v.maxX - window.frame.width - 10, cur.x + dx))
+            targetX = max(v.minX + 16, min(v.maxX - window.frame.width - 16, cur.x + dx))
         }
-        var targetY = cur.y
-        if activeFloatIdle {
-            let dy = CGFloat.random(in: -70...85)
-            targetY = max(v.minY + 12, min(v.minY + min(260, v.height * 0.42), cur.y + dy))
-        }
+        // Allow lively 2D desktop strolling (utilizing side, back, and front walk cycles!)
+        let maxY = activeFloatIdle
+            ? (v.minY + min(340, v.height * 0.55))
+            : (v.maxY - window.frame.height - 48)
+        let dy = CGFloat.random(in: -150...165)
+        let targetY = max(v.minY + 14, min(max(v.minY + 14, maxY), cur.y + dy))
         direction = targetX >= cur.x ? 1.0 : -1.0
         wanderTarget = NSPoint(x: targetX, y: targetY)
         wanderStartDist = max(1.0, hypot(targetX - cur.x, targetY - cur.y))
         peekEndTime = nil
+        isDockedAtEdge = false
         setState(.walk)
-        nextIdleWalkSwitch = Date().addingTimeInterval(14.0)
+        nextIdleWalkSwitch = Date().addingTimeInterval(12.0)
     }
 
     @objc func doBasketball() {
@@ -3176,9 +3264,34 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func handleLeftClick() {
         let now = Date()
         lastActivityTime = now
+        lastHumanActivityTime = now
+        autoNapWakeTime = nil
         skitQueue.removeAll()
         wanderTarget = nil
         peekEndTime = nil
+        if wasPeekingAtMouseDown || state == .peek || isDockedAtEdge {
+            wasPeekingAtMouseDown = false
+            isDockedAtEdge = false
+            if let screen = (window.screen ?? NSScreen.main) {
+                let v = screen.visibleFrame
+                var org = window.frame.origin
+                let nudge = petSize * 0.52
+                org.x = peekOnRightEdge
+                    ? max(v.minX + 12, org.x - nudge)
+                    : min(v.maxX - window.frame.width - 12, org.x + nudge)
+                window.setFrameOrigin(org)
+            }
+            setState(.idle)
+            triggerSpringImpulse(sx: -0.10, sy: 0.12)
+            scheduleNextIdleSwitch(multiplier: 0.7)
+            if let q = quotes.randomElement(), !q.isEmpty {
+                showBubble(q, duration: 2.2)
+            } else {
+                showBubble("出来透气啦～", duration: 2.0)
+            }
+            syncCrossScreenMirror()
+            return
+        }
         triggerSpringImpulse(sx: 0.14, sy: -0.14)
 
         recentClickTimes = recentClickTimes.filter { now.timeIntervalSince($0) < 2.4 }
@@ -3456,7 +3569,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             petView.particles.removeAll { $0.age >= $0.maxAge }
         }
 
-        // 3. Post-drag / startle release inertia glide with soft screen-edge bounce
+        // 3. Post-drag / startle release inertia glide with soft screen-edge bounce (or auto-tuck on user toss!)
         if !isDragging && (abs(glideVelX) > 0.15 || abs(glideVelY) > 0.15) {
             let curScreen = window.screen ?? NSScreen.main
             let v = curScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
@@ -3464,14 +3577,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             origin.x += glideVelX
             origin.y += glideVelY
             var hitWall = false
+            var hitLeftWall = false
+            var hitRightWall = false
             if origin.x < v.minX {
                 origin.x = v.minX
                 glideVelX = -glideVelX * 0.45
                 hitWall = true
+                hitLeftWall = true
             } else if origin.x + window.frame.width > v.maxX {
                 origin.x = v.maxX - window.frame.width
                 glideVelX = -glideVelX * 0.45
                 hitWall = true
+                hitRightWall = true
             }
             if origin.y < v.minY {
                 origin.y = v.minY
@@ -3482,14 +3599,23 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 glideVelY = -glideVelY * 0.45
                 hitWall = true
             }
-            if hitWall {
-                triggerSpringImpulse(sx: 0.08, sy: -0.07)
-            }
             window.setFrameOrigin(origin)
-            glideVelX *= 0.87
-            glideVelY *= 0.87
-            if abs(glideVelX) <= 0.15 { glideVelX = 0 }
-            if abs(glideVelY) <= 0.15 { glideVelY = 0 }
+            if wasTossedByUser, let scr = curScreen,
+               (hitLeftWall && !hasAdjacentScreen(onRight: false, from: scr)) ||
+               (hitRightWall && !hasAdjacentScreen(onRight: true, from: scr)) {
+                enterDockedEdgePeek(onRight: hitRightWall, on: scr, docked: true, showQuote: true)
+            } else {
+                if hitWall {
+                    triggerSpringImpulse(sx: 0.08, sy: -0.07)
+                }
+                glideVelX *= 0.87
+                glideVelY *= 0.87
+                if abs(glideVelX) <= 0.15 { glideVelX = 0 }
+                if abs(glideVelY) <= 0.15 { glideVelY = 0 }
+                if glideVelX == 0 && glideVelY == 0 {
+                    wasTossedByUser = false
+                }
+            }
         }
 
         // 4. Typing, action, skit, and peek timers
@@ -3523,14 +3649,29 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             scheduleNextIdleSwitch()
         }
 
-        // 5. Optional skin-configured gradual auto-sleep after sustained inactivity
-        if let sleepThreshold = activeAutoSleepSeconds,
-           !sleepFrames.isEmpty,
-           state == .idle,
-           !isDragging,
-           !isEscapingText,
-           skitQueue.isEmpty,
-           now.timeIntervalSince(lastActivityTime) > sleepThreshold {
+        // 5. Optional skin-configured gradual auto-sleep after true user inactivity (checks mouse + keyboard!)
+        if state == .sleep, let wakeAt = autoNapWakeTime, !isDragging {
+            let userReturned = (tick - stateStartTick) > 4.0 && now.timeIntervalSince(lastHumanActivityTime) < 1.5
+            let napFinished = autoWalk && now > wakeAt
+            if userReturned || napFinished {
+                autoNapWakeTime = nil
+                lastActivityTime = now
+                lastHumanActivityTime = now
+                setState(.idle)
+                scheduleNextIdleSwitch(multiplier: 0.55)
+                if !activeWakeQuote.isEmpty {
+                    showBubble(activeWakeQuote, duration: 2.0)
+                }
+            }
+        } else if let sleepThreshold = activeAutoSleepSeconds,
+                  !sleepFrames.isEmpty,
+                  state == .idle,
+                  !isDragging,
+                  !isEscapingText,
+                  !isDockedAtEdge,
+                  skitQueue.isEmpty,
+                  now.timeIntervalSince(max(lastActivityTime, lastHumanActivityTime)) > sleepThreshold {
+            autoNapWakeTime = now.addingTimeInterval(Double.random(in: 35.0...60.0))
             if extraActions.contains(where: { $0.id == "doodle" }) && Double.random(in: 0..<1) < 0.65 {
                 startSkit([
                     SkinSkitStepConfig(action: "doodle", duration: 2.3, quote: "……有点困了"),
@@ -3545,7 +3686,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         // 6. Autonomous life scheduler paced by activityLevel (wander / edge peek / mini skits / weighted specials)
-        if actionEndTime == nil && typingEndTime == nil && autoWalk && !isDragging && state != .sleep && state != .peek && skitQueue.isEmpty && !isEscapingText && now > nextIdleWalkSwitch {
+        if actionEndTime == nil && typingEndTime == nil && autoWalk && !isDragging && state != .sleep && state != .peek && !isDockedAtEdge && skitQueue.isEmpty && !isEscapingText && now > nextIdleWalkSwitch {
             if state == .idle {
                 let roll = Double.random(in: 0..<1)
                 let wanderCut: Double
@@ -3554,11 +3695,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let quoteProb: Double
                 switch activityLevel {
                 case .quiet:
-                    wanderCut = 0.45; peekCut = 0.70; skitCut = 0.85; quoteProb = 0.30
+                    wanderCut = 0.55; peekCut = 0.72; skitCut = 0.86; quoteProb = 0.30
                 case .normal:
-                    wanderCut = 0.35; peekCut = 0.53; skitCut = 0.75; quoteProb = 0.50
+                    wanderCut = 0.56; peekCut = 0.66; skitCut = 0.82; quoteProb = 0.50
                 case .lively:
-                    wanderCut = 0.28; peekCut = 0.44; skitCut = 0.74; quoteProb = 0.65
+                    wanderCut = 0.52; peekCut = 0.64; skitCut = 0.82; quoteProb = 0.65
                 }
 
                 if roll < wanderCut && !walkFrames.isEmpty {
@@ -3612,14 +3753,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         petView.mouseScreenPos = mouse
         senseMouseMicroInteractions(mouse: mouse, now: now)
 
-        let hitW = petSize * 0.66
-        let hitH = petSize * 0.76
-        let hitRect = NSRect(
-            x: window.frame.midX + smoothPeekShift - hitW / 2,
-            y: window.frame.minY + 8,
-            width: hitW,
-            height: hitH
-        )
+        let hitRect: NSRect
+        if state == .peek {
+            let peekHitW = petSize * 0.74
+            let peekHitX = peekOnRightEdge ? (window.frame.maxX - peekHitW) : window.frame.minX
+            hitRect = NSRect(x: peekHitX, y: window.frame.minY + 8, width: peekHitW, height: petSize * 0.88)
+        } else {
+            let hitW = petSize * 0.66
+            let hitH = petSize * 0.76
+            hitRect = NSRect(
+                x: window.frame.midX + smoothPeekShift - hitW / 2,
+                y: window.frame.minY + 8,
+                width: hitW,
+                height: hitH
+            )
+        }
         window.ignoresMouseEvents = !isDragging && !hitRect.contains(mouse)
         petView.trackEyes = false
         petView.isTyping = false
@@ -3788,9 +3936,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 petView.trackEyes = (idleEyesImg != nil)
             }
             petView.faceLeft = false
-            targetPeekShift = peekOnRightEdge ? (petSize * 0.34) : (-petSize * 0.34)
-            targetTilt = peekOnRightEdge ? 11.0 : -11.0
-            targetBob = activeFloatIdle ? CGFloat(sin(tick * 2.1) * 2.2) : 0
+            // Tuck body & legs cleanly behind screen edge, leaning cute head into the screen!
+            let edgeOffset = (window.frame.width - petSize) / 2.0 + petSize * 0.56
+            targetPeekShift = peekOnRightEdge ? edgeOffset : -edgeOffset
+            let peekBreath = CGFloat(sin(tick * 2.1))
+            targetTilt = (peekOnRightEdge ? 25.0 : -25.0) + peekBreath * 1.6
+            targetBob = activeFloatIdle ? (peekBreath * 2.4) : ((peekBreath + 1.0) * 0.8)
         case .walk:
             let walkFPS = activeFloatIdle ? 5.0 : 6.4
             let idx = frameIndex(count: walkFrames.count, fps: walkFPS, pingPong: false)
