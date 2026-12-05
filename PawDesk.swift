@@ -924,6 +924,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        terminateExistingInstances()
         loadDailyStats()
         lastObservedMousePos = NSEvent.mouseLocation
         discoverSkins()
@@ -943,18 +944,51 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// Prevent multiple PawDesk / legacy KunKunPet versions from running simultaneously on the user's Mac.
+    private func terminateExistingInstances() {
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        let legacyBundleIDs: Set<String> = ["com.local.pawdesk", "com.local.kunkunpet"]
+        let legacyExecNames: Set<String> = ["PawDesk", "KunKunPet"]
+        let others = NSWorkspace.shared.runningApplications.filter { app in
+            guard app.processIdentifier != myPID else { return false }
+            if let bid = app.bundleIdentifier, legacyBundleIDs.contains(bid) { return true }
+            if let execName = app.executableURL?.lastPathComponent, legacyExecNames.contains(execName) { return true }
+            return false
+        }
+        guard !others.isEmpty else { return }
+        for app in others {
+            app.terminate()
+        }
+        let deadline = Date().addingTimeInterval(0.45)
+        while Date() < deadline && others.contains(where: { !$0.isTerminated }) {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        for app in others where !app.isTerminated {
+            app.forceTerminate()
+        }
+    }
+
     private func logDebug(_ msg: String) {
         let line = "\(Date()): \(msg)\n"
-        if let data = line.data(using: .utf8) {
-            let url = URL(fileURLWithPath: "/tmp/kunkun_key.log")
-            if FileManager.default.fileExists(atPath: url.path),
-               let fh = try? FileHandle(forWritingTo: url) {
-                fh.seekToEndOfFile()
-                fh.write(data)
-                fh.closeFile()
-            } else {
-                try? data.write(to: url)
-            }
+        guard let data = line.data(using: .utf8) else { return }
+        let fm = FileManager.default
+        let logDir = AIAgentMonitor.appSupportDir
+        try? fm.createDirectory(atPath: logDir, withIntermediateDirectories: true)
+        let url = URL(fileURLWithPath: logDir + "/pawdesk.log")
+        if fm.fileExists(atPath: url.path),
+           let attrs = try? fm.attributesOfItem(atPath: url.path),
+           let sz = (attrs[.size] as? NSNumber)?.uint64Value,
+           sz > 131_072 {
+            try? data.write(to: url, options: .atomic)
+            return
+        }
+        if fm.fileExists(atPath: url.path),
+           let fh = try? FileHandle(forWritingTo: url) {
+            fh.seekToEndOfFile()
+            fh.write(data)
+            fh.closeFile()
+        } else {
+            try? data.write(to: url, options: .atomic)
         }
     }
 
@@ -1216,7 +1250,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let roots = [
             bundleRes + "/assets/skins",
             (execDir.deletingLastPathComponent) + "/assets/skins",
-            "/Users/bytedance/.gemini/antigravity/scratch/kunkun-pet/assets/skins",
             userSkinsDirectory
         ]
         var found: [String: SkinEntry] = [:]
@@ -1261,8 +1294,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let bundleRes = Bundle.main.resourcePath ?? ""
             let candidates = [
                 bundleRes + "/assets",
-                (execDir.deletingLastPathComponent) + "/assets",
-                "/Users/bytedance/.gemini/antigravity/scratch/kunkun-pet/assets"
+                (execDir.deletingLastPathComponent) + "/assets"
             ]
             selectedDir = candidates.first(where: { fm.fileExists(atPath: $0 + "/idle_0.png") }) ?? candidates.last!
         }
