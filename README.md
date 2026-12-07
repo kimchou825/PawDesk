@@ -127,6 +127,7 @@ open PawDesk.app
 
 ```bash
 swiftc PawDesk.swift \
+  -target arm64-apple-macos14.0 \
   -framework Cocoa -framework ApplicationServices -framework ScreenCaptureKit -framework Vision \
   -o PawDesk.app/Contents/MacOS/PawDesk
 codesign --force --deep --sign - PawDesk.app

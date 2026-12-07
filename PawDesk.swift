@@ -1492,6 +1492,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         window.ignoresMouseEvents = false
 
         petView = PetView(frame: NSRect(origin: .zero, size: winRect.size))
+        petView.wantsLayer = true
+        petView.layer?.backgroundColor = NSColor.clear.cgColor
         petView.currentImage = idleFrames.first
         window.contentView = petView
         window.makeKeyAndOrderFront(nil)
@@ -1511,6 +1513,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         mirrorWindow.ignoresMouseEvents = true
         mirrorWindow.hidesOnDeactivate = false
         mirrorPetView = PetView(frame: NSRect(origin: .zero, size: NSSize(width: 10, height: 10)))
+        mirrorPetView.wantsLayer = true
+        mirrorPetView.layer?.backgroundColor = NSColor.clear.cgColor
         mirrorWindow.contentView = mirrorPetView
         mirrorWindow.orderOut(nil)
         applyScreenSharePrivacy()
