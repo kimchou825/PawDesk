@@ -218,11 +218,71 @@ class PetView: NSView {
     var virtualWinOrigin: NSPoint? = nil
     var renderOffset: NSPoint = .zero
     private var warpPixelCache: [ObjectIdentifier: (w: Int, h: Int, data: [UInt8])] = [:]
+    private var warpOutBuffer: [UInt8] = []
+    private let particleShadow: NSShadow = {
+        let s = NSShadow()
+        s.shadowBlurRadius = 2.0
+        s.shadowOffset = NSSize(width: 0, height: -0.8)
+        return s
+    }()
+    private var particleFontCache: [Int: NSFont] = [:]
+
+    struct RenderFingerprint: Equatable {
+        let imageId: ObjectIdentifier?
+        let faceLeft: Bool
+        let bobQ: Int
+        let tiltQ: Int
+        let shakeQ: Int
+        let shiftQ: Int
+        let scaleXQ: Int
+        let scaleYQ: Int
+        let topBendXQ: Int
+        let topStretchYQ: Int
+        let trackEyes: Bool
+        let mouseXQ: Int
+        let mouseYQ: Int
+        let isTyping: Bool
+        let typingHand: Int
+        let rageComboCount: Int
+        let bubbleText: String?
+        let bubbleAlphaQ: Int
+        let bubbleLiftQ: Int
+        let reminderText: String?
+        let particleCount: Int
+    }
+
+    func renderFingerprint() -> RenderFingerprint {
+        let activeBubble = (bubbleText != nil && bubbleAlpha > 0.02) ? bubbleText : nil
+        return RenderFingerprint(
+            imageId: currentImage.map { ObjectIdentifier($0) },
+            faceLeft: faceLeft,
+            bobQ: Int((bobOffset * 4.0).rounded()),
+            tiltQ: Int((tiltAngle * 10.0).rounded()),
+            shakeQ: Int((shakeOffsetX * 4.0).rounded()),
+            shiftQ: Int((horizontalShift * 4.0).rounded()),
+            scaleXQ: Int((scaleX * 500.0).rounded()),
+            scaleYQ: Int((scaleY * 500.0).rounded()),
+            topBendXQ: Int((topBendX * 4.0).rounded()),
+            topStretchYQ: Int((topStretchY * 4.0).rounded()),
+            trackEyes: trackEyes,
+            mouseXQ: trackEyes ? Int((mouseScreenPos.x * 0.5).rounded()) : 0,
+            mouseYQ: trackEyes ? Int((mouseScreenPos.y * 0.5).rounded()) : 0,
+            isTyping: isTyping,
+            typingHand: isTyping ? typingHand : 0,
+            rageComboCount: rageComboCount >= rageComboThreshold ? rageComboCount : 0,
+            bubbleText: activeBubble,
+            bubbleAlphaQ: activeBubble != nil ? Int((bubbleAlpha * 50.0).rounded()) : 0,
+            bubbleLiftQ: activeBubble != nil ? Int((bubbleLiftY * 2.0).rounded()) : 0,
+            reminderText: reminderText,
+            particleCount: particles.count
+        )
+    }
 
     override var isFlipped: Bool { false }
 
     func clearWarpCache() {
         warpPixelCache.removeAll()
+        warpOutBuffer.removeAll(keepingCapacity: false)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -293,14 +353,17 @@ class PetView: NSView {
             let sway = CGFloat(sin(p.age * 5.2 + p.swayPhase) * 4.5)
             let px = imgRect.minX + p.normX * imgRect.width + p.vx * CGFloat(p.age) + sway
             let py = imgRect.minY + p.normY * imgRect.height + p.vy * CGFloat(p.age)
-            let shadow = NSShadow()
-            shadow.shadowColor = NSColor.black.withAlphaComponent(0.35 * alpha)
-            shadow.shadowBlurRadius = 2.0
-            shadow.shadowOffset = NSSize(width: 0, height: -0.8)
+            particleShadow.shadowColor = NSColor.black.withAlphaComponent(0.35 * alpha)
+            let fontKey = Int((p.fontSize * 2.0).rounded())
+            let font = particleFontCache[fontKey] ?? {
+                let f = NSFont.systemFont(ofSize: p.fontSize, weight: .bold)
+                particleFontCache[fontKey] = f
+                return f
+            }()
             let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: p.fontSize, weight: .bold),
+                .font: font,
                 .foregroundColor: p.color.withAlphaComponent(alpha),
-                .shadow: shadow
+                .shadow: particleShadow
             ]
             let s = NSAttributedString(string: p.symbol, attributes: attrs)
             let sz = s.size()
@@ -359,44 +422,71 @@ class PetView: NSView {
         }
         let localBendX = faceLeft ? -topBendX : topBendX
         let w = src.w, h = src.h
-        let splitRow = Int(Double(h) * 0.46) // Top 46% is the wispy flame; lower 54% (face & arms) stays 100% untouched
-        let bendPx = max(-Double(w) * 0.34, min(Double(w) * 0.34, Double(localBendX) * Double(w) / Double(max(1.0, imgRect.width))))
-        let stretchPx = Double(topStretchY) * Double(h) / Double(max(1.0, imgRect.height))
-        let vScale = max(0.75, min(1.35, 1.0 + stretchPx / Double(max(1, splitRow))))
+        let splitRow = Int(Float(h) * 0.46) // Top 46% is the wispy flame; lower 54% (face & arms) stays 100% untouched
+        let bendPx = max(-Float(w) * 0.34, min(Float(w) * 0.34, Float(localBendX) * Float(w) / Float(max(1.0, imgRect.width))))
+        let stretchPx = Float(topStretchY) * Float(h) / Float(max(1.0, imgRect.height))
+        let vScale = max(0.75, min(1.35, 1.0 + stretchPx / Float(max(1, splitRow))))
+        let invVScale: Float = 1.0 / vScale
+        let splitRowF = Float(splitRow)
+        let rowBytes = w * 4
+        let totalBytes = src.data.count
 
-        var out = src.data
+        if warpOutBuffer.count != totalBytes {
+            warpOutBuffer = [UInt8](repeating: 0, count: totalBytes)
+        }
         src.data.withUnsafeBufferPointer { sBuf in
-            out.withUnsafeMutableBufferPointer { dBuf in
+            warpOutBuffer.withUnsafeMutableBufferPointer { dBuf in
+                guard let sBase = sBuf.baseAddress, let dBase = dBuf.baseAddress else { return }
+                let lowerOffset = splitRow * rowBytes
+                let lowerCount = totalBytes - lowerOffset
+                if lowerCount > 0 {
+                    memcpy(dBase.advanced(by: lowerOffset), sBase.advanced(by: lowerOffset), lowerCount)
+                }
                 for y in 0..<splitRow {
-                    let u = Double(splitRow - y) / Double(splitRow)
-                    let srcYF = Double(splitRow) - Double(splitRow - y) / vScale
-                    let sy0 = Int(floor(srcYF))
-                    let fy = srcYF - Double(sy0)
-                    let shiftX = bendPx * pow(u, 1.65)
-                    let rowOff = y * w * 4
+                    let u = Float(splitRow - y) / splitRowF
+                    let srcYF = splitRowF - Float(splitRow - y) * invVScale
+                    let sy0 = Int(floorf(srcYF))
+                    let fy = srcYF - Float(sy0)
+                    let oneMinusFy = 1.0 - fy
+                    let shiftX = bendPx * powf(u, 1.65)
+                    let rowOff = y * rowBytes
+                    if sy0 < -1 || sy0 >= h {
+                        memset(dBase.advanced(by: rowOff), 0, rowBytes)
+                        continue
+                    }
+                    let sy0Valid = (sy0 >= 0)
+                    let sy1Valid = (sy0 + 1 < h)
+                    let r0Off = sy0Valid ? (sy0 * rowBytes) : 0
+                    let r1Off = sy1Valid ? ((sy0 + 1) * rowBytes) : 0
                     for x in 0..<w {
-                        let srcXF = Double(x) - shiftX
-                        let sx0 = Int(floor(srcXF))
-                        let fx = srcXF - Double(sx0)
+                        let srcXF = Float(x) - shiftX
+                        let sx0 = Int(floorf(srcXF))
                         let dst = rowOff + x * 4
-                        if sy0 < -1 || sy0 >= h || sx0 < -1 || sx0 >= w {
-                            dBuf[dst] = 0; dBuf[dst + 1] = 0; dBuf[dst + 2] = 0; dBuf[dst + 3] = 0
+                        if sx0 < -1 || sx0 >= w {
+                            dBase[dst] = 0; dBase[dst + 1] = 0; dBase[dst + 2] = 0; dBase[dst + 3] = 0
                             continue
                         }
-                        let w00 = (1.0 - fx) * (1.0 - fy)
-                        let w10 = fx * (1.0 - fy)
-                        let w01 = (1.0 - fx) * fy
+                        let fx = srcXF - Float(sx0)
+                        let oneMinusFx = 1.0 - fx
+                        let w00 = oneMinusFx * oneMinusFy
+                        let w10 = fx * oneMinusFy
+                        let w01 = oneMinusFx * fy
                         let w11 = fx * fy
-                        @inline(__always) func sample(_ px: Int, _ py: Int, _ c: Int) -> Double {
-                            if px < 0 || px >= w || py < 0 || py >= h { return 0.0 }
-                            return Double(sBuf[(py * w + px) * 4 + c])
-                        }
+                        let sx0Valid = (sx0 >= 0)
+                        let sx1Valid = (sx0 + 1 < w)
+                        let c0 = sx0 * 4
+                        let c1 = c0 + 4
+                        let p00 = (sy0Valid && sx0Valid) ? (r0Off + c0) : -1
+                        let p10 = (sy0Valid && sx1Valid) ? (r0Off + c1) : -1
+                        let p01 = (sy1Valid && sx0Valid) ? (r1Off + c0) : -1
+                        let p11 = (sy1Valid && sx1Valid) ? (r1Off + c1) : -1
                         for c in 0..<4 {
-                            let v = sample(sx0, sy0, c) * w00
-                                + sample(sx0 + 1, sy0, c) * w10
-                                + sample(sx0, sy0 + 1, c) * w01
-                                + sample(sx0 + 1, sy0 + 1, c) * w11
-                            dBuf[dst + c] = UInt8(max(0, min(255, Int(v + 0.5))))
+                            var v: Float = 0.5
+                            if p00 >= 0 { v += Float(sBase[p00 + c]) * w00 }
+                            if p10 >= 0 { v += Float(sBase[p10 + c]) * w10 }
+                            if p01 >= 0 { v += Float(sBase[p01 + c]) * w01 }
+                            if p11 >= 0 { v += Float(sBase[p11 + c]) * w11 }
+                            dBase[dst + c] = UInt8(min(255, max(0, Int(v))))
                         }
                     }
                 }
@@ -404,10 +494,10 @@ class PetView: NSView {
         }
         let cs = CGColorSpaceCreateDeviceRGB()
         let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-        if let provider = CGDataProvider(data: Data(out) as CFData),
+        if let provider = CGDataProvider(data: Data(warpOutBuffer) as CFData),
            let warped = CGImage(
             width: w, height: h,
-            bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+            bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: rowBytes,
             space: cs, bitmapInfo: CGBitmapInfo(rawValue: info),
             provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
            ) {
@@ -780,6 +870,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var hideInFullscreen: Bool = (UserDefaults.standard.object(forKey: "hideInFullscreenEnabled") as? Bool) ?? true
     var isHiddenForFullscreen: Bool = false
     var lastFullscreenCheckTime: Date = .distantPast
+    private let fullscreenCheckQueue = DispatchQueue(label: "com.pawdesk.fullscreen", qos: .utility)
+    private var isCheckingFullscreen: Bool = false
+    private var lastWindowIgnoresMouse: Bool? = nil
+    private var lastPetRenderFingerprint: PetView.RenderFingerprint? = nil
+    private var visualFrameCounter: Int = 0
     var activityLevel: ActivityLevel = ActivityLevel(rawValue: UserDefaults.standard.string(forKey: "activityLevel") ?? "") ?? .normal
     var mouseOtherScreenSince: Date? = nil
     var lastTextCheckTime: Date = .distantPast
@@ -1077,12 +1172,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func currentDayString(for date: Date = Date()) -> String {
+    private static let dayFormatter: DateFormatter = {
         let fmt = DateFormatter()
         fmt.calendar = Calendar(identifier: .gregorian)
         fmt.locale = Locale(identifier: "en_US_POSIX")
         fmt.dateFormat = "yyyy-MM-dd"
-        return fmt.string(from: date)
+        return fmt
+    }()
+
+    private func currentDayString(for date: Date = Date()) -> String {
+        return Self.dayFormatter.string(from: date)
     }
 
     private func loadDailyStats() {
@@ -1454,6 +1553,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             petView.topBendX = 0
             petView.topStretchY = 0
             petView.currentImage = idleEyesImg ?? idleFrames.first
+            lastPetRenderFingerprint = nil
             petView.needsDisplay = true
         }
     }
@@ -2578,21 +2678,24 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func isFullscreenAppActive(on screen: NSScreen) -> Bool {
-        let primaryH = NSScreen.screens.first?.frame.height ?? screen.frame.height
-        let cgScreen = CGRect(
-            x: screen.frame.minX,
-            y: primaryH - screen.frame.maxY,
-            width: screen.frame.width,
-            height: screen.frame.height
-        )
-        let myPID = ProcessInfo.processInfo.processIdentifier
+    private struct FullscreenCheckSnapshot {
+        let cgScreen: CGRect
+        let screenCount: Int
+        let isMainScreen: Bool
+        let frontmostPID: pid_t?
+        let myPID: pid_t
+        let axTrusted: Bool
+    }
+
+    private static func isFullscreenAppActive(snapshot: FullscreenCheckSnapshot) -> Bool {
+        let cgScreen = snapshot.cgScreen
+        let myPID = snapshot.myPID
 
         // Signal 1: Accessibility AXFullScreen on frontmost app (exact truth when granted)
-        if AXIsProcessTrusted(),
-           let frontApp = NSWorkspace.shared.frontmostApplication,
-           frontApp.processIdentifier != myPID {
-            let appEl = AXUIElementCreateApplication(frontApp.processIdentifier)
+        if snapshot.axTrusted,
+           let frontPID = snapshot.frontmostPID,
+           frontPID != myPID {
+            let appEl = AXUIElementCreateApplication(frontPID)
             var winRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute as CFString, &winRef) == .success,
                let winEl = winRef {
@@ -2614,7 +2717,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                 return true
                             }
                         }
-                    } else if NSScreen.screens.count == 1 || screen == NSScreen.main {
+                    } else if snapshot.screenCount == 1 || snapshot.isMainScreen {
                         return true
                     }
                 }
@@ -2653,6 +2756,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "com.apple.TextInputMenuAgent",
             "com.apple.screencaptureui"
         ]
+        var pidBundleCache: [pid_t: String] = [:]
 
         for w in winList {
             let pid = w[kCGWindowOwnerPID as String] as? pid_t ?? 0
@@ -2663,24 +2767,28 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard layer == 0 || layer >= 26 else { continue }
             let owner = w[kCGWindowOwnerName as String] as? String ?? ""
             if owner == "Window Server" || owner == "MenuBarAgent" { continue }
-            if let bid = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier, ignoredBundles.contains(bid) {
-                continue
-            }
             guard let bDict = w[kCGWindowBounds as String] as? NSDictionary,
                   let b = CGRect(dictionaryRepresentation: bDict) else { continue }
 
-            // Case A: Covers full screen frame including menu bar (video fullscreen, games, Keynote/PPT, non-notch fullscreen)
-            if b.width >= cgScreen.width - 4 && b.height >= cgScreen.height - 4
-                && abs(b.minX - cgScreen.minX) <= 4 && abs(b.minY - cgScreen.minY) <= 4 {
-                return true
-            }
-            // Case B: Notched MacBook native Full-Screen Space (fills below notch to very bottom & menu bar hidden)
-            if !hasVisibleMenuBar && b.width >= cgScreen.width - 4
+            // Geometry fast-reject BEFORE expensive NSRunningApplication lookup
+            let coversFullFrame = b.width >= cgScreen.width - 4 && b.height >= cgScreen.height - 4
+                && abs(b.minX - cgScreen.minX) <= 4 && abs(b.minY - cgScreen.minY) <= 4
+            let coversNotchSpace = !hasVisibleMenuBar && b.width >= cgScreen.width - 4
                 && abs(b.minX - cgScreen.minX) <= 4
                 && b.minY <= cgScreen.minY + 56
-                && b.maxY >= cgScreen.maxY - 4 {
-                return true
+                && b.maxY >= cgScreen.maxY - 4
+            guard coversFullFrame || coversNotchSpace else { continue }
+
+            let bid: String
+            if let cached = pidBundleCache[pid] {
+                bid = cached
+            } else {
+                let resolved = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
+                pidBundleCache[pid] = resolved
+                bid = resolved
             }
+            if ignoredBundles.contains(bid) { continue }
+            return true
         }
         return false
     }
@@ -2696,19 +2804,46 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         let now = Date()
-        if !force && now.timeIntervalSince(lastFullscreenCheckTime) < 0.4 { return }
+        if !force && now.timeIntervalSince(lastFullscreenCheckTime) < 1.0 { return }
+        if isCheckingFullscreen { return }
         lastFullscreenCheckTime = now
 
-        let screen = window.screen ?? NSScreen.main ?? NSScreen.screens.first
-        let shouldHide = screen.map { isFullscreenAppActive(on: $0) } ?? false
-        if shouldHide && !isHiddenForFullscreen {
-            isHiddenForFullscreen = true
-            window.orderOut(nil)
-            mirrorWindow?.orderOut(nil)
-        } else if !shouldHide && isHiddenForFullscreen {
-            isHiddenForFullscreen = false
-            window.orderFrontRegardless()
-            syncCrossScreenMirror()
+        guard let screen = (window.screen ?? NSScreen.main ?? NSScreen.screens.first) else { return }
+        let screens = NSScreen.screens
+        let primaryH = screens.first?.frame.height ?? screen.frame.height
+        let cgScreen = CGRect(
+            x: screen.frame.minX,
+            y: primaryH - screen.frame.maxY,
+            width: screen.frame.width,
+            height: screen.frame.height
+        )
+        let snap = FullscreenCheckSnapshot(
+            cgScreen: cgScreen,
+            screenCount: screens.count,
+            isMainScreen: (screen == NSScreen.main),
+            frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+            myPID: ProcessInfo.processInfo.processIdentifier,
+            axTrusted: AXIsProcessTrusted()
+        )
+        isCheckingFullscreen = true
+
+        fullscreenCheckQueue.async { [weak self] in
+            let shouldHide = Self.isFullscreenAppActive(snapshot: snap)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isCheckingFullscreen = false
+                guard self.window != nil, !self.isDragging, self.hideInFullscreen else { return }
+                if shouldHide && !self.isHiddenForFullscreen {
+                    self.isHiddenForFullscreen = true
+                    self.window.orderOut(nil)
+                    self.mirrorWindow?.orderOut(nil)
+                } else if !shouldHide && self.isHiddenForFullscreen {
+                    self.isHiddenForFullscreen = false
+                    self.window.orderFrontRegardless()
+                    self.lastPetRenderFingerprint = nil
+                    self.syncCrossScreenMirror()
+                }
+            }
         }
     }
 
@@ -3522,9 +3657,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func startLoop() {
-        Timer.scheduledTimer(withTimeInterval: frameDT, repeats: true) { [weak self] _ in
+        let t = Timer.scheduledTimer(withTimeInterval: frameDT, repeats: true) { [weak self] _ in
             self?.updateFrame()
         }
+        t.tolerance = 0.002
     }
 
     private func updateFrame() {
@@ -3812,7 +3948,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 height: hitH
             )
         }
-        window.ignoresMouseEvents = !isDragging && !hitRect.contains(mouse)
+        let shouldIgnoreMouse = !isDragging && !hitRect.contains(mouse)
+        if lastWindowIgnoresMouse != shouldIgnoreMouse {
+            lastWindowIgnoresMouse = shouldIgnoreMouse
+            window.ignoresMouseEvents = shouldIgnoreMouse
+        }
         petView.trackEyes = false
         petView.isTyping = false
 
@@ -3879,6 +4019,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             petView.tiltAngle = smoothTilt
             petView.shakeOffsetX = smoothShakeX
             petView.horizontalShift = smoothPeekShift
+            lastPetRenderFingerprint = nil
             petView.needsDisplay = true
             syncCrossScreenMirror()
             return
@@ -3943,7 +4084,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
 
             // Periodically check if screen content scrolled/changed under the pet
-            if avoidText && !isCheckingText && now.timeIntervalSince(lastTextCheckTime) > 1.5 {
+            if avoidText && !isCheckingText && now.timeIntervalSince(lastTextCheckTime) > 3.5 {
                 lastTextCheckTime = now
                 checkUnderSelfAndEscapeAsync()
             }
@@ -4052,7 +4193,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         scheduleNextIdleSwitch()
                     }
                 } else {
-                    if avoidText && peekEndTime == nil && !isCheckingText && now.timeIntervalSince(lastTextCheckTime) > 0.35 {
+                    if avoidText && peekEndTime == nil && !isCheckingText && now.timeIntervalSince(lastTextCheckTime) > 0.9 {
                         lastTextCheckTime = now
                         checkTextAheadAsync()
                     }
@@ -4080,7 +4221,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             petView.faceLeft = direction < 0
             targetTilt = direction < 0 ? 2.6 : -2.6
 
-            if avoidText && !isCheckingText && now.timeIntervalSince(lastTextCheckTime) > 0.35 {
+            if avoidText && !isCheckingText && now.timeIntervalSince(lastTextCheckTime) > 0.9 {
                 lastTextCheckTime = now
                 checkTextAheadAsync()
             }
@@ -4202,8 +4343,33 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         petView.shakeOffsetX = smoothShakeX
         petView.horizontalShift = smoothPeekShift
 
-        petView.needsDisplay = true
-        syncCrossScreenMirror()
+        // Adaptive visual redraw cadence + dirty fingerprint check (60fps when active, 20-30fps when calm)
+        visualFrameCounter += 1
+        let isHighMotion = (state == .walk || state == .typing)
+            || abs(glideVelX) > 0.05 || abs(glideVelY) > 0.05
+            || abs(springScaleX - 1.0) > 0.004 || abs(springVelX) > 0.05
+            || abs(springScaleY - 1.0) > 0.004 || abs(springVelY) > 0.05
+            || abs(topBendX) > 0.25 || abs(topStretchY) > 0.25
+            || !petView.particles.isEmpty
+            || (bubbleEndTime != nil && petView.bubbleAlpha < 0.99)
+        let isMidMotion = (state == .basketball || state == .dance || {
+            if case .extraAction = state { return true }
+            return false
+        }()) || (petView.trackEyes && hypot(mouse.x - window.frame.midX, mouse.y - window.frame.midY) < 240)
+        let frameStride = isHighMotion ? 1 : (isMidMotion ? 2 : 3)
+        let forceParticleFrame = !petView.particles.isEmpty
+        if forceParticleFrame || (visualFrameCounter % frameStride == 0) {
+            let fp = petView.renderFingerprint()
+            if forceParticleFrame || fp != lastPetRenderFingerprint {
+                lastPetRenderFingerprint = fp
+                petView.needsDisplay = true
+                syncCrossScreenMirror()
+            } else if state == .walk || abs(glideVelX) > 0.05 || abs(glideVelY) > 0.05 {
+                syncCrossScreenMirror()
+            }
+        } else if state == .walk || abs(glideVelX) > 0.05 || abs(glideVelY) > 0.05 {
+            syncCrossScreenMirror()
+        }
     }
 
     private func syncCrossScreenMirror() {
@@ -4214,9 +4380,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        let screens = NSScreen.screens
+        if screens.count <= 1 {
+            if mirrorWindow.isVisible {
+                mirrorWindow.orderOut(nil)
+            }
+            return
+        }
         let wf = window.frame
         let primaryScreen = window.screen
-        guard let otherScreen = NSScreen.screens.first(where: { $0 != primaryScreen && $0.frame.intersects(wf) }) else {
+        guard let otherScreen = screens.first(where: { $0 != primaryScreen && $0.frame.intersects(wf) }) else {
             if mirrorWindow.isVisible {
                 mirrorWindow.orderOut(nil)
             }
@@ -4393,7 +4566,39 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func hasVisualDetail(in cgImg: CGImage) -> Bool {
+        let w = 64, h = 64
+        var gray = [UInt8](repeating: 0, count: w * h)
+        let colorSpace = CGColorSpaceCreateDeviceGray()
+        guard let ctx = CGContext(
+            data: &gray,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ) else {
+            return true
+        }
+        ctx.interpolationQuality = .low
+        ctx.draw(cgImg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var edgeCount = 0
+        for y in 0..<(h - 1) {
+            let row = y * w
+            let nextRow = row + w
+            for x in 0..<(w - 1) {
+                let c = Int(gray[row + x])
+                if abs(c - Int(gray[row + x + 1])) > 14 || abs(c - Int(gray[nextRow + x])) > 14 {
+                    edgeCount += 1
+                }
+            }
+        }
+        return Double(edgeCount) / Double((w - 1) * (h - 1)) > 0.008
+    }
+
     private func checkUnderSelfAndEscapeAsync() {
+        guard #available(macOS 14.0, *) else { return }
         guard !screenCaptureFailed, CGPreflightScreenCaptureAccess(), let screen = (window.screen ?? NSScreen.main), !isCheckingText else { return }
         let sFrame = screen.frame
         let vFrame = screen.visibleFrame
@@ -4404,7 +4609,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let curPetSize = petSize
         isCheckingText = true
 
-        Task {
+        Task(priority: .utility) {
             defer {
                 DispatchQueue.main.async { self.isCheckingText = false }
             }
@@ -4454,11 +4659,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
 
             var curOverlap = overlapArea(at: winFrame.origin)
-            // Fallback for diagonal/tilted text (e.g. 45°-65° chart labels): check a small local crop at ±45° first
+            // Fallback for diagonal/tilted text (e.g. 45°-65° chart labels): only run rotated OCR when local crop actually has detail
             if curOverlap <= 30 {
                 let petCenter = CGPoint(x: winFrame.midX, y: winFrame.minY + 6 + curPetSize * 0.44)
                 let probeRect = CGRect(x: petCenter.x - 160, y: petCenter.y - 160, width: 320, height: 320)
-                if let (probeCG, probeAppKit) = self.cropCGImage(cgImg, appKitRect: probeRect, in: sFrame) {
+                if let (probeCG, probeAppKit) = self.cropCGImage(cgImg, appKitRect: probeRect, in: sFrame),
+                   self.hasVisualDetail(in: probeCG) {
                     let tiltedLocal = self.detectTextRectsRotated(cgImg: probeCG, screenFrame: probeAppKit, degrees: -45)
                         + self.detectTextRectsRotated(cgImg: probeCG, screenFrame: probeAppKit, degrees: 45)
                     if !tiltedLocal.isEmpty {
@@ -4524,6 +4730,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func checkIfEscapedTextAsync() {
+        guard #available(macOS 14.0, *) else { return }
         guard CGPreflightScreenCaptureAccess(), let screen = NSScreen.main else { return }
         let screenH = screen.frame.height
         let winFrame = window.frame
@@ -4531,7 +4738,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let curPetSize = petSize
         isCheckingText = true
 
-        Task {
+        Task(priority: .utility) {
             defer {
                 DispatchQueue.main.async { self.isCheckingText = false }
             }
@@ -4559,6 +4766,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func checkTextAheadAsync() {
+        guard #available(macOS 14.0, *) else { return }
         guard !screenCaptureFailed, CGPreflightScreenCaptureAccess(), let screen = (window.screen ?? NSScreen.main) else { return }
         let sFrame = screen.frame
         let targetDisplayID = displayID(for: screen)
@@ -4568,7 +4776,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let curPetSize = petSize
         isCheckingText = true
 
-        Task {
+        Task(priority: .utility) {
             defer {
                 DispatchQueue.main.async { self.isCheckingText = false }
             }
@@ -4634,6 +4842,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @available(macOS 14.0, *)
     private func measureEdgeDensity(filter: SCContentFilter, rect: CGRect, displayFrame: CGRect) async -> Double {
         // Convert global CG rect to display-local coordinates and clamp inside display bounds
         let localRect = CGRect(
@@ -4862,6 +5071,21 @@ final class AIAgentMonitor {
     }
     private var codexFileCache: [String: ParsedCodexFile] = [:]
 
+    // Cached Antigravity passive transcript parses & throttled brain scan state
+    private struct ParsedAgyTranscript {
+        let mtime: Date
+        let size: UInt64
+        let isRunning: Bool
+        let title: String
+        let model: String
+        let phase: String
+    }
+    private var agyTranscriptCache: [String: ParsedAgyTranscript] = [:]
+    private var lastAgyBrainScanTime: Date = .distantPast
+    private var cachedAgyPassiveRunning: [String: AIRunningSession] = [:]
+    private var cachedAgyPassiveCompleted: AIRecentCompleted? = nil
+    private var lastRunningAppNames: [String] = []
+
     // Cached Antigravity quota state (shared via scanQueue / quotaQueue handoff on main)
     private var cachedAgyBuckets: [AIQuotaBucket] = []
     private var cachedAgyQuotaUpdatedAt: Date? = nil
@@ -5009,9 +5233,16 @@ final class AIAgentMonitor {
         pollTimer = nil
     }
 
+    private static func snapshotRunningAppNamesOnMain() -> [String] {
+        return NSWorkspace.shared.runningApplications.compactMap {
+            ($0.localizedName ?? "") + " " + ($0.bundleIdentifier ?? "")
+        }
+    }
+
     func refreshNow(includeQuota: Bool) {
+        let names = Thread.isMainThread ? Self.snapshotRunningAppNamesOnMain() : nil
         scanQueue.async { [weak self] in
-            self?.performScan(forceEnvCheck: true, triggerAgyQuota: includeQuota)
+            self?.performScan(forceEnvCheck: true, triggerAgyQuota: includeQuota, runningAppNames: names)
         }
     }
 
@@ -5026,9 +5257,10 @@ final class AIAgentMonitor {
         let shouldFetchAgyQuota = snapshot.antigravity.cliStatus.binaryPath != nil
             && !isFetchingAgyQuota
             && now.timeIntervalSince(lastAgyQuotaFetchTime) >= 300.0
+        let names = Self.snapshotRunningAppNamesOnMain()
 
         scanQueue.async { [weak self] in
-            self?.performScan(forceEnvCheck: shouldCheckEnv, triggerAgyQuota: shouldFetchAgyQuota)
+            self?.performScan(forceEnvCheck: shouldCheckEnv, triggerAgyQuota: shouldFetchAgyQuota, runningAppNames: names)
         }
     }
 
@@ -5155,14 +5387,16 @@ final class AIAgentMonitor {
 
     // MARK: - Core Scanning (Runs on scanQueue)
 
-    private func performScan(forceEnvCheck: Bool, triggerAgyQuota: Bool) {
+    private func performScan(forceEnvCheck: Bool, triggerAgyQuota: Bool, runningAppNames: [String]? = nil) {
         let now = Date()
         if forceEnvCheck {
             lastEnvCheckTime = now
         }
 
-        let runningApps = NSWorkspace.shared.runningApplications
-        let runningNames = runningApps.compactMap { ($0.localizedName ?? "") + " " + ($0.bundleIdentifier ?? "") }
+        if let names = runningAppNames {
+            lastRunningAppNames = names
+        }
+        let runningNames = lastRunningAppNames
 
         let codexSnap = scanCodex(runningAppNames: runningNames, now: now)
         let agySnap = scanAntigravity(runningAppNames: runningNames, forceEnvCheck: forceEnvCheck, now: now)
@@ -5704,45 +5938,84 @@ final class AIAgentMonitor {
         }
 
         // Layer 2: Passive fallback on ~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl
-        let brainRoot = home + "/.gemini/antigravity/brain"
-        if fm.fileExists(atPath: brainRoot),
-           let convDirs = try? fm.contentsOfDirectory(atPath: brainRoot) {
-            for convId in convDirs {
-                if runningById[convId] != nil { continue }
-                let logPath = "\(brainRoot)/\(convId)/.system_generated/logs/transcript.jsonl"
-                guard let attrs = try? fm.attributesOfItem(atPath: logPath),
-                      let mtime = attrs[.modificationDate] as? Date else { continue }
-                let age = now.timeIntervalSince(mtime)
-                if age > 240.0 { continue }
-                let sz = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
-                if let passive = parseAntigravityTranscriptTail(convId: convId, path: logPath, mtime: mtime, size: sz) {
-                    if passive.isRunning {
-                        runningById[convId] = AIRunningSession(
-                            provider: .antigravity,
-                            id: convId,
-                            title: passive.title,
-                            workspace: "",
-                            model: passive.model,
-                            phase: passive.phase,
-                            sourceTag: "日志",
-                            startedAt: mtime,
-                            updatedAt: mtime
-                        )
-                    } else if latestCompleted == nil || mtime > latestCompleted!.completedAt {
-                        latestCompleted = AIRecentCompleted(
-                            provider: .antigravity,
-                            id: convId,
-                            title: passive.title,
-                            completedAt: mtime
-                        )
+        // When real-time Hook is installed, throttle passive brain directory scan to every 16s to minimize disk stats.
+        let brainScanInterval: TimeInterval = (snap.hookStatus == .installed) ? 16.0 : 4.0
+        let shouldScanBrain = forceEnvCheck || now.timeIntervalSince(lastAgyBrainScanTime) >= brainScanInterval
+        if shouldScanBrain {
+            lastAgyBrainScanTime = now
+            var passiveRunning: [String: AIRunningSession] = [:]
+            var passiveCompleted: AIRecentCompleted? = nil
+            let brainRoot = home + "/.gemini/antigravity/brain"
+            if fm.fileExists(atPath: brainRoot),
+               let convDirs = try? fm.contentsOfDirectory(atPath: brainRoot) {
+                for convId in convDirs {
+                    if runningById[convId] != nil { continue }
+                    let logPath = "\(brainRoot)/\(convId)/.system_generated/logs/transcript.jsonl"
+                    guard let attrs = try? fm.attributesOfItem(atPath: logPath),
+                          let mtime = attrs[.modificationDate] as? Date else { continue }
+                    let age = now.timeIntervalSince(mtime)
+                    if age > 240.0 { continue }
+                    let sz = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+                    if let passive = parseAntigravityTranscriptTailCached(convId: convId, path: logPath, mtime: mtime, size: sz) {
+                        if passive.isRunning {
+                            passiveRunning[convId] = AIRunningSession(
+                                provider: .antigravity,
+                                id: convId,
+                                title: passive.title,
+                                workspace: "",
+                                model: passive.model,
+                                phase: passive.phase,
+                                sourceTag: "日志",
+                                startedAt: mtime,
+                                updatedAt: mtime
+                            )
+                        } else if passiveCompleted == nil || mtime > passiveCompleted!.completedAt {
+                            passiveCompleted = AIRecentCompleted(
+                                provider: .antigravity,
+                                id: convId,
+                                title: passive.title,
+                                completedAt: mtime
+                            )
+                        }
                     }
                 }
             }
+            cachedAgyPassiveRunning = passiveRunning
+            cachedAgyPassiveCompleted = passiveCompleted
+        }
+        for (convId, session) in cachedAgyPassiveRunning where runningById[convId] == nil {
+            if now.timeIntervalSince(session.updatedAt) <= 240.0 {
+                runningById[convId] = session
+            }
+        }
+        if let pc = cachedAgyPassiveCompleted,
+           (latestCompleted == nil || pc.completedAt > latestCompleted!.completedAt) {
+            latestCompleted = pc
         }
 
         snap.runningSessions = Array(runningById.values).sorted { $0.updatedAt > $1.updatedAt }
         snap.lastCompleted = latestCompleted
         return snap
+    }
+
+    private func parseAntigravityTranscriptTailCached(convId: String, path: String, mtime: Date, size: UInt64) -> ParsedAgyTranscript? {
+        if let cached = agyTranscriptCache[path], cached.mtime == mtime && cached.size == size {
+            return cached
+        }
+        guard let raw = parseAntigravityTranscriptTail(convId: convId, path: path, mtime: mtime, size: size) else {
+            return nil
+        }
+        let parsed = ParsedAgyTranscript(
+            mtime: mtime,
+            size: size,
+            isRunning: raw.isRunning,
+            title: raw.title,
+            model: raw.model,
+            phase: raw.phase
+        )
+        if agyTranscriptCache.count > 48 { agyTranscriptCache.removeAll() }
+        agyTranscriptCache[path] = parsed
+        return parsed
     }
 
     private func parseAntigravityTranscriptTail(convId: String, path: String, mtime: Date, size: UInt64) -> (isRunning: Bool, title: String, model: String, phase: String)? {
@@ -5987,13 +6260,23 @@ final class AIAgentMonitor {
 
     // MARK: - Formatting Helpers
 
+    private static let isoLock = NSLock()
+    private static let isoFormatterFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let isoFormatterBasic: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
     static func parseISO8601(_ str: String) -> Date? {
-        let f1 = ISO8601DateFormatter()
-        f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = f1.date(from: str) { return d }
-        let f2 = ISO8601DateFormatter()
-        f2.formatOptions = [.withInternetDateTime]
-        return f2.date(from: str)
+        isoLock.lock()
+        defer { isoLock.unlock() }
+        if let d = isoFormatterFractional.date(from: str) { return d }
+        return isoFormatterBasic.date(from: str)
     }
 
     static func formatCountdown(to date: Date?) -> String {

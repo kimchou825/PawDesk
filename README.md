@@ -123,11 +123,11 @@ open PawDesk.app
 ./release.sh 2.2 "更新说明"
 ```
 
-如果没有本机 `KunKunPet Dev` 证书，可用临时签名编译：
+如果没有本机 `KunKunPet Dev` 证书，可用临时签名编译（支持 macOS 13.0+，如需通用架构请直接运行 `./build.sh`）：
 
 ```bash
-swiftc PawDesk.swift \
-  -target arm64-apple-macos14.0 \
+swiftc -O PawDesk.swift \
+  -target arm64-apple-macos13.0 \
   -framework Cocoa -framework ApplicationServices -framework ScreenCaptureKit -framework Vision \
   -o PawDesk.app/Contents/MacOS/PawDesk
 codesign --force --deep --sign - PawDesk.app
