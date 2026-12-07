@@ -737,8 +737,9 @@ class ReminderOverlayView: NSView {
     }
 }
 
-class PetWindow: NSWindow {
-    override var canBecomeKey: Bool { true }
+class PetWindow: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
 }
 
 class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -1469,8 +1470,19 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func preferredInitialScreen() -> NSScreen? {
+        let mainScreen = NSScreen.main ?? NSScreen.screens.first
+        if hideInFullscreen, let main = mainScreen, isFullscreenAppActive(on: main) {
+            if let nonFullscreen = NSScreen.screens.first(where: { !isFullscreenAppActive(on: $0) }) {
+                return nonFullscreen
+            }
+        }
+        return mainScreen
+    }
+
     private func setupWindow() {
-        let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let initialScreen = preferredInitialScreen()
+        let screenFrame = initialScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
         let winW = max(petSize, 204)
         let winRect = NSRect(
             x: screenFrame.midX - winW / 2,
@@ -1480,7 +1492,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         window = PetWindow(
             contentRect: winRect,
-            styleMask: [.borderless],
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
@@ -1488,7 +1500,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         window.backgroundColor = .clear
         window.hasShadow = false
         window.level = .statusBar
-        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        window.hidesOnDeactivate = false
         window.ignoresMouseEvents = false
 
         petView = PetView(frame: NSRect(origin: .zero, size: winRect.size))
@@ -1496,7 +1508,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         petView.layer?.backgroundColor = NSColor.clear.cgColor
         petView.currentImage = idleFrames.first
         window.contentView = petView
-        window.makeKeyAndOrderFront(nil)
 
         // Seamless cross-screen mirror window: renders the clipped half on the adjacent monitor
         mirrorWindow = NSPanel(
@@ -1509,7 +1520,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         mirrorWindow.backgroundColor = .clear
         mirrorWindow.hasShadow = false
         mirrorWindow.level = .statusBar
-        mirrorWindow.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         mirrorWindow.ignoresMouseEvents = true
         mirrorWindow.hidesOnDeactivate = false
         mirrorPetView = PetView(frame: NSRect(origin: .zero, size: NSSize(width: 10, height: 10)))
@@ -1519,6 +1529,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         mirrorWindow.orderOut(nil)
         applyScreenSharePrivacy()
         applyFullscreenBehavior()
+        if hideInFullscreen, let startScreen = initialScreen, isFullscreenAppActive(on: startScreen) {
+            isHiddenForFullscreen = true
+            window.orderOut(nil)
+        } else {
+            window.orderFrontRegardless()
+        }
 
         let wsNC = NSWorkspace.shared.notificationCenter
         wsNC.addObserver(self, selector: #selector(onWorkspaceSpaceOrAppChanged), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
@@ -2685,11 +2701,43 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return false
     }
 
+    private func currentPetScreen() -> NSScreen? {
+        if let s = window?.screen {
+            return s
+        }
+        if let wf = window?.frame {
+            let center = NSPoint(x: wf.midX, y: wf.midY)
+            if let byCenter = NSScreen.screens.first(where: { $0.frame.contains(center) }) {
+                return byCenter
+            }
+            var bestScreen: NSScreen? = nil
+            var bestArea: CGFloat = 0
+            for s in NSScreen.screens {
+                let inter = s.frame.intersection(wf)
+                if !inter.isNull {
+                    let area = inter.width * inter.height
+                    if area > bestArea {
+                        bestArea = area
+                        bestScreen = s
+                    }
+                }
+            }
+            if let bestScreen {
+                return bestScreen
+            }
+        }
+        return NSScreen.main ?? NSScreen.screens.first
+    }
+
     private func updateFullscreenVisibility(force: Bool) {
         guard window != nil, !isDragging else { return }
         if !hideInFullscreen {
             if isHiddenForFullscreen {
                 isHiddenForFullscreen = false
+                mouseOtherScreenSince = nil
+                window.orderFrontRegardless()
+                syncCrossScreenMirror()
+            } else if force {
                 window.orderFrontRegardless()
                 syncCrossScreenMirror()
             }
@@ -2699,16 +2747,69 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !force && now.timeIntervalSince(lastFullscreenCheckTime) < 0.4 { return }
         lastFullscreenCheckTime = now
 
-        let screen = window.screen ?? NSScreen.main ?? NSScreen.screens.first
+        let screen = currentPetScreen()
         let shouldHide = screen.map { isFullscreenAppActive(on: $0) } ?? false
         if shouldHide && !isHiddenForFullscreen {
             isHiddenForFullscreen = true
+            mouseOtherScreenSince = nil
             window.orderOut(nil)
             mirrorWindow?.orderOut(nil)
         } else if !shouldHide && isHiddenForFullscreen {
             isHiddenForFullscreen = false
+            mouseOtherScreenSince = nil
             window.orderFrontRegardless()
             syncCrossScreenMirror()
+        }
+    }
+
+    private func checkCrossScreenRecoveryWhileHidden(now: Date) {
+        guard window != nil, !isDragging, hideInFullscreen, followMouseScreen, NSScreen.screens.count > 1 else {
+            mouseOtherScreenSince = nil
+            return
+        }
+        let mouse = NSEvent.mouseLocation
+        guard let mouseScreen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }),
+              let petScreen = currentPetScreen(),
+              mouseScreen != petScreen else {
+            mouseOtherScreenSince = nil
+            return
+        }
+        if let since = mouseOtherScreenSince {
+            if now.timeIntervalSince(since) > 1.5 {
+                if isFullscreenAppActive(on: mouseScreen) {
+                    mouseOtherScreenSince = now.addingTimeInterval(-0.5)
+                    return
+                }
+                mouseOtherScreenSince = nil
+                isEscapingText = false
+                escapeTarget = nil
+                walkWaypoints.removeAll()
+                wanderTarget = nil
+                isDockedAtEdge = false
+                peekEndTime = nil
+                glideVelX = 0
+                glideVelY = 0
+                wasTossedByUser = false
+
+                let vFrame = mouseScreen.visibleFrame
+                let winW = window.frame.width
+                let winH = window.frame.height
+                let targetX = max(vFrame.minX + 10, min(vFrame.maxX - winW - 10, mouse.x - winW / 2))
+                let targetY = max(vFrame.minY + 14, min(vFrame.maxY - winH - 10, vFrame.minY + 14))
+                window.setFrameOrigin(NSPoint(x: targetX, y: targetY))
+                isHiddenForFullscreen = false
+                lastFullscreenCheckTime = now
+                setState(.idle, springPop: true)
+                petView.currentImage = idleEyesImg ?? idleFrames.first
+                petView.faceLeft = false
+                window.orderFrontRegardless()
+                syncCrossScreenMirror()
+                if let q = crossScreenQuotes.randomElement(), !q.isEmpty {
+                    showBubble(q, duration: 2.0)
+                }
+            }
+        } else {
+            mouseOtherScreenSince = now
         }
     }
 
@@ -3560,6 +3661,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         updateFullscreenVisibility(force: false)
         if isHiddenForFullscreen {
+            checkCrossScreenRecoveryWhileHidden(now: now)
             return
         }
 
@@ -3951,17 +4053,22 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // Cross-screen follow: if user's mouse stays on another monitor for > 4s, walk over to join them
             if followMouseScreen && NSScreen.screens.count > 1 && actionEndTime == nil && typingEndTime == nil {
                 if let mouseScreen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }),
-                   let petScreen = window.screen,
+                   let petScreen = currentPetScreen(),
                    mouseScreen != petScreen {
                     if let since = mouseOtherScreenSince {
                         if now.timeIntervalSince(since) > 4.0 {
-                            mouseOtherScreenSince = nil
-                            let vFrame = mouseScreen.visibleFrame
-                            let targetX = max(vFrame.minX + 10, min(vFrame.maxX - window.frame.width - 10, mouse.x - window.frame.width / 2))
-                            let targetY = vFrame.minY + 14
-                            startWalking(to: NSPoint(x: targetX, y: targetY), on: mouseScreen)
-                            if Double.random(in: 0..<1) < 0.35, let q = crossScreenQuotes.randomElement(), !q.isEmpty {
-                                showBubble(q, duration: 2.0)
+                            if hideInFullscreen && isFullscreenAppActive(on: mouseScreen) {
+                                // Skip walking onto a fullscreen display when auto-hide is enabled; re-check in ~1s
+                                mouseOtherScreenSince = now.addingTimeInterval(-3.0)
+                            } else {
+                                mouseOtherScreenSince = nil
+                                let vFrame = mouseScreen.visibleFrame
+                                let targetX = max(vFrame.minX + 10, min(vFrame.maxX - window.frame.width - 10, mouse.x - window.frame.width / 2))
+                                let targetY = vFrame.minY + 14
+                                startWalking(to: NSPoint(x: targetX, y: targetY), on: mouseScreen)
+                                if Double.random(in: 0..<1) < 0.35, let q = crossScreenQuotes.randomElement(), !q.isEmpty {
+                                    showBubble(q, duration: 2.0)
+                                }
                             }
                         }
                     } else {
