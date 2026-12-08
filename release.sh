@@ -14,17 +14,32 @@ PLIST="$APP/Contents/Info.plist"
 DIST="$DIR/dist"
 ZIP="$DIST/PawDesk-v${VERSION}.zip"
 
-# 1. Update version in Info.plist
+# 1. Update version & minimum macOS requirement in Info.plist
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "$PLIST" 2>/dev/null || \
   /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string ${VERSION}" "$PLIST"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION}" "$PLIST"
+/usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion 13.0" "$PLIST" 2>/dev/null || \
+  /usr/libexec/PlistBuddy -c "Add :LSMinimumSystemVersion string 13.0" "$PLIST"
 
-# 2. Build & sign with trusted local certificate
-swiftc "$DIR/PawDesk.swift" \
-  -target arm64-apple-macos14.0 \
-  -o "$APP/Contents/MacOS/PawDesk" \
+# 2. Build optimized Universal binary (Apple Silicon + Intel, macOS 13.0+) & sign
+TMP_BUILD="$(mktemp -d)"
+trap 'rm -rf "$TMP_BUILD"' EXIT
+swiftc -O "$DIR/PawDesk.swift" \
+  -target arm64-apple-macos13.0 \
+  -o "$TMP_BUILD/PawDesk-arm64" \
   -framework Cocoa -framework ApplicationServices -framework ScreenCaptureKit -framework Vision
-codesign --force --deep --sign "KunKunPet Dev" "$APP"
+swiftc -O "$DIR/PawDesk.swift" \
+  -target x86_64-apple-macos13.0 \
+  -o "$TMP_BUILD/PawDesk-x86_64" \
+  -framework Cocoa -framework ApplicationServices -framework ScreenCaptureKit -framework Vision
+lipo -create "$TMP_BUILD/PawDesk-arm64" "$TMP_BUILD/PawDesk-x86_64" -output "$APP/Contents/MacOS/PawDesk"
+
+SIGN_ID="-"
+if security find-identity -v -p codesigning 2>/dev/null | grep -q '"KunKunPet Dev"'; then
+  SIGN_ID="KunKunPet Dev"
+fi
+codesign --force --deep --sign "$SIGN_ID" "$APP"
+codesign --verify --deep --strict "$APP"
 
 # 3. Package PawDesk.app into zip (preserving macOS bundle & signature)
 mkdir -p "$DIST"
