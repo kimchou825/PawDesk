@@ -10,7 +10,7 @@
 		</data>
 		<key>Resources/assets/skins/dimple/README.md</key>
 		<data>
-		3I8akz/GJygs0I8D+EorpPSNdvQ=
+		TdQYRuUV5z5YaBGX/5bsqNbHevk=
 		</data>
 		<key>Resources/assets/skins/dimple/doodle_0.png</key>
 		<data>
@@ -63,6 +63,22 @@
 		<key>Resources/assets/skins/dimple/greet_3.png</key>
 		<data>
 		8zljKMo226ZafJjNyzqN0DNpXoc=
+		</data>
+		<key>Resources/assets/skins/dimple/heat_0.png</key>
+		<data>
+		CQKIaGmkrmF3BfhZZqG0ptoPqFc=
+		</data>
+		<key>Resources/assets/skins/dimple/heat_1.png</key>
+		<data>
+		ddfosIf4NeN4PsK7ZpMx5ubnBM0=
+		</data>
+		<key>Resources/assets/skins/dimple/heat_2.png</key>
+		<data>
+		DRbKnnM71earPYtv71U3YxDx9zI=
+		</data>
+		<key>Resources/assets/skins/dimple/heat_3.png</key>
+		<data>
+		sK4qPFfPF7NDg2AbVTxy223pvcg=
 		</data>
 		<key>Resources/assets/skins/dimple/idle_0.png</key>
 		<data>
@@ -178,7 +194,7 @@
 		</data>
 		<key>Resources/assets/skins/dimple/skin.json</key>
 		<data>
-		kaBtGYQcspsOlXwuF2tg/TXZV0k=
+		K4EkzbG8VggXLplD3ZZRGGEMGgE=
 		</data>
 		<key>Resources/assets/skins/dimple/sleep_0.png</key>
 		<data>
@@ -203,6 +219,22 @@
 		<key>Resources/assets/skins/dimple/sprout_1.png</key>
 		<data>
 		mxnPIMpqqwf6raLAvyurEuxKSEw=
+		</data>
+		<key>Resources/assets/skins/dimple/tired_0.png</key>
+		<data>
+		kqeK8IR/BdwsxvCAoiocvAFQWuE=
+		</data>
+		<key>Resources/assets/skins/dimple/tired_1.png</key>
+		<data>
+		h5Wt6+PotKKFkLFuzSQxEqKEyz8=
+		</data>
+		<key>Resources/assets/skins/dimple/tired_2.png</key>
+		<data>
+		vWEN6f/TZ6UfEArjXAJ87AV7yGk=
+		</data>
+		<key>Resources/assets/skins/dimple/tired_3.png</key>
+		<data>
+		TfkHhSm4O/2lEeHY67C6AG09BYs=
 		</data>
 		<key>Resources/assets/skins/dimple/type_0.png</key>
 		<data>
@@ -230,7 +262,7 @@
 		</data>
 		<key>Resources/assets/skins/kunkun/README.md</key>
 		<data>
-		aVaJsRVY4icJRS8OJE3R9U1/OOg=
+		A9DH51nWldHx3DQQgYaARd87+gY=
 		</data>
 		<key>Resources/assets/skins/kunkun/app_icon_1024.png</key>
 		<data>
@@ -283,6 +315,22 @@
 		<key>Resources/assets/skins/kunkun/dance_3.png</key>
 		<data>
 		plL4UJpegHJ9o8SY8bmRXb8tbD8=
+		</data>
+		<key>Resources/assets/skins/kunkun/heat_0.png</key>
+		<data>
+		DIrR9Xe9aX8B/wWRc2JDX9BvxPg=
+		</data>
+		<key>Resources/assets/skins/kunkun/heat_1.png</key>
+		<data>
+		UKGzBd9CVKReyIX3hE/usFdmM18=
+		</data>
+		<key>Resources/assets/skins/kunkun/heat_2.png</key>
+		<data>
+		f8zYg/snrCzBKiHVpbj/IH9rhco=
+		</data>
+		<key>Resources/assets/skins/kunkun/heat_3.png</key>
+		<data>
+		nDoO6C3zjC4XFjMAeu3Y/VmcTsg=
 		</data>
 		<key>Resources/assets/skins/kunkun/idle_0.png</key>
 		<data>
@@ -378,7 +426,7 @@
 		</data>
 		<key>Resources/assets/skins/kunkun/skin.json</key>
 		<data>
-		0HpUGwCHvG6VDExfsbTIL2zBIU4=
+		NED9eLw127bY39MOs/8NJHQNKrc=
 		</data>
 		<key>Resources/assets/skins/kunkun/sprite-sheet-16-white.png</key>
 		<data>
@@ -387,6 +435,22 @@
 		<key>Resources/assets/skins/kunkun/sprite-sheet-24.png</key>
 		<data>
 		aiy3Qo5loIKtJnOqy56zyiIY854=
+		</data>
+		<key>Resources/assets/skins/kunkun/tired_0.png</key>
+		<data>
+		FDIwKiPe5lgkEbKgSAe3vEAYfRw=
+		</data>
+		<key>Resources/assets/skins/kunkun/tired_1.png</key>
+		<data>
+		DK9JYzKzRLaK/xuQGqZdor30Rg0=
+		</data>
+		<key>Resources/assets/skins/kunkun/tired_2.png</key>
+		<data>
+		opBOgp8FLyCERjvMmhjzP156scc=
+		</data>
+		<key>Resources/assets/skins/kunkun/tired_3.png</key>
+		<data>
+		ndB7qZBhkHuje/47Fc+rCdGYrDI=
 		</data>
 		<key>Resources/assets/skins/kunkun/type_0.png</key>
 		<data>
@@ -414,7 +478,7 @@
 		</data>
 		<key>Resources/assets/skins/yui/README.md</key>
 		<data>
-		Ye6wPG4kpaY0Celp6kbLUI8ZhOY=
+		KXRBz+2QOjpkUSSK8FuEE/a+zP4=
 		</data>
 		<key>Resources/assets/skins/yui/cake_0.png</key>
 		<data>
@@ -475,6 +539,22 @@
 		<key>Resources/assets/skins/yui/guitar_3.png</key>
 		<data>
 		wtzdXvoCOaYu5dZym/GA5Wgraf4=
+		</data>
+		<key>Resources/assets/skins/yui/heat_0.png</key>
+		<data>
+		VWiVL+wsbfP4KUjKJ+v8KIRnr6s=
+		</data>
+		<key>Resources/assets/skins/yui/heat_1.png</key>
+		<data>
+		UoCmlBvCn0q4AWup0i6IY+yhUsY=
+		</data>
+		<key>Resources/assets/skins/yui/heat_2.png</key>
+		<data>
+		bJrDGknDncpNp5r3GFdlbxXTF6I=
+		</data>
+		<key>Resources/assets/skins/yui/heat_3.png</key>
+		<data>
+		YIGFlyvZ7ogxaJNfTPjVGdV5Oe0=
 		</data>
 		<key>Resources/assets/skins/yui/idle_0.png</key>
 		<data>
@@ -586,7 +666,7 @@
 		</data>
 		<key>Resources/assets/skins/yui/skin.json</key>
 		<data>
-		Wu5s94Kq/VVCKmKIC2KvqpA8P7g=
+		hAiVf/7sL08MWcYskj2LzkmjDUo=
 		</data>
 		<key>Resources/assets/skins/yui/sleep_0.png</key>
 		<data>
@@ -603,6 +683,22 @@
 		<key>Resources/assets/skins/yui/sleep_3.png</key>
 		<data>
 		yYrGSWiDYVD7F2ELZXdi9RqI6zU=
+		</data>
+		<key>Resources/assets/skins/yui/tired_0.png</key>
+		<data>
+		amheinoHsitFFdkWzHn2QQIgZx8=
+		</data>
+		<key>Resources/assets/skins/yui/tired_1.png</key>
+		<data>
+		seXkg9b5Acjrg31XfiWCfO/lzBw=
+		</data>
+		<key>Resources/assets/skins/yui/tired_2.png</key>
+		<data>
+		Y23BDXvp5xx9f/O/mXSKhkf54aE=
+		</data>
+		<key>Resources/assets/skins/yui/tired_3.png</key>
+		<data>
+		yzcLnmThiCBJDQtEp20LIeDFZb8=
 		</data>
 		<key>Resources/assets/skins/yui/walk_0.png</key>
 		<data>
@@ -634,7 +730,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			psOb0MCD/Aebj5nB02SDK+6LXqc253Ywf+Vjjfd/OsE=
+			x6jUPx2JjGR6TFmTLaAZVrhGzv5z6oIiZkrc4uhgcoo=
 			</data>
 		</dict>
 		<key>Resources/assets/skins/dimple/doodle_0.png</key>
@@ -726,6 +822,34 @@
 			<key>hash2</key>
 			<data>
 			J3cDIkT5DUCyEc7m3B6GKVE5VxmNOq+S7IP73XMrAlM=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/dimple/heat_0.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			Bz2uRSVWYPdGnco0HSxqWOv211isbSzwunZfO8oDFiI=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/dimple/heat_1.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			pzDAzYmF4Zc9m356XW1LWCYvd8IKy9PoUGqrLtoRAhQ=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/dimple/heat_2.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			3L26hZHsJVoxjyz6pvhXq4BBsTLkepSZemj2KTLXbU8=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/dimple/heat_3.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			F8XeRYYpUQ98gdBYrLT1NIHi8rhxdHSRu0f9+cu8WtE=
 			</data>
 		</dict>
 		<key>Resources/assets/skins/dimple/idle_0.png</key>
@@ -928,7 +1052,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			eBUJoaQlI8lGJXf7Rme0CstdwHpsWnFbd0MvfMUiQ88=
+			4PkofcMN2vDLqJ0nLA/HbeAxOjp1+kMGQkFO/Nip5/M=
 			</data>
 		</dict>
 		<key>Resources/assets/skins/dimple/sleep_0.png</key>
@@ -971,6 +1095,34 @@
 			<key>hash2</key>
 			<data>
 			Ybs5iy4yxvoeK/HoApLUIeHdrr7HTV2gRKz7uIS+yuU=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/dimple/tired_0.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			gggMBcCBaXGOnzTPRP/5RU5G5dqTpgMPN9XWCdNUoNM=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/dimple/tired_1.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			yyl1ZaU3RCkmQcp9rj7ogdn8iUe2TNeCyqnc8KUvKW8=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/dimple/tired_2.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			Y0tgFUFlKPpB0br/MufdHGwbPMhwNM63J557tQWFO5Y=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/dimple/tired_3.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			q/W4ZGjlhFmqJIkvVphnStHn4nV9oPfwuVIZAeoz+8c=
 			</data>
 		</dict>
 		<key>Resources/assets/skins/dimple/type_0.png</key>
@@ -1019,7 +1171,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			/rU/nEA7PpJw5P1Z5/h1OoUHwmgfXWMsSk62ZnC3GKI=
+			ffEZdAjlHIn+vVThKiY5SK6t6AUyoU9+/s4SDj+UMiY=
 			</data>
 		</dict>
 		<key>Resources/assets/skins/kunkun/app_icon_1024.png</key>
@@ -1111,6 +1263,34 @@
 			<key>hash2</key>
 			<data>
 			FN/NabXdqPJYvDee0fhbZUTHSqH2IKEypQOP93DD3W4=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/kunkun/heat_0.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			3dBvc/FkhvngoediXjw6e8p5YTmo2iuQfwTokCezfmY=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/kunkun/heat_1.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			r2DDV7jA5l+G/uwyZGYIm6UNsz6xGAWDWKWwqqBUnuk=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/kunkun/heat_2.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			mhgYXu/z03oXBLe5r71qmVdOqV34L6bXXvxDQeJfTSI=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/kunkun/heat_3.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			ALgUZY4xfaPiqBIY04J94f4KY6AtFZgCClJZGuBkcyo=
 			</data>
 		</dict>
 		<key>Resources/assets/skins/kunkun/idle_0.png</key>
@@ -1278,7 +1458,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			SOhqxIzFfAsJMQ5huyEcT92dqNskL11KzjiufpE53Qo=
+			6OX1gheNiC7wA7tLx8XZ9vh8Oa4Q63ZStUPb0O3ix1c=
 			</data>
 		</dict>
 		<key>Resources/assets/skins/kunkun/sprite-sheet-16-white.png</key>
@@ -1293,6 +1473,34 @@
 			<key>hash2</key>
 			<data>
 			Z74xuti8VmXSXNZu+BUArcV8X+4IBHgWu8ai1YAIXio=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/kunkun/tired_0.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			+13rAMVug7IPhtNtZR2Fddr2vs4oCdn+K0jU/CZlwN0=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/kunkun/tired_1.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			CWx1bG1yESFnLi31tbzXhASBpBncF7JA8sLVWlXlokc=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/kunkun/tired_2.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			ynQ1g+KXcUV022l6B6d7mUk0xNzjKc+N0/gumx1w5g8=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/kunkun/tired_3.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			uL2iXqLxq1hJDy1bvm8s4vzwNnYmDoz42Gb/U+ef7aU=
 			</data>
 		</dict>
 		<key>Resources/assets/skins/kunkun/type_0.png</key>
@@ -1341,7 +1549,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			hOFCYqWJ4tma/YoQfbG3byryiuJoRDk5zwApsMQOTG8=
+			GA2x5aqVglCHKgs9euP4YPX9oWUnL6zZ9qjsjZljVMY=
 			</data>
 		</dict>
 		<key>Resources/assets/skins/yui/cake_0.png</key>
@@ -1447,6 +1655,34 @@
 			<key>hash2</key>
 			<data>
 			woHGFIDi4t31gZKhzNEKwAiaGtbD26V7ES5lyTsiECs=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/yui/heat_0.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			R2MZekDFUoT6cPkiiVfHgbCSZuXaLGS+xNhZ58tuAu0=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/yui/heat_1.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			h3Z1dqWOeb+aioJSxa9qQNP5cxuXmK54hHQh2RlYoZA=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/yui/heat_2.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			e5Dd1PU9OM64VPY0c5WQ9xifLyt7QzCWAzOoorVgIn0=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/yui/heat_3.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			PMMqRpQyKx9P01UTBcEfVK0NHCirnPhzu+svl0aSQEw=
 			</data>
 		</dict>
 		<key>Resources/assets/skins/yui/idle_0.png</key>
@@ -1642,7 +1878,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			1EiCf0tVEcEGzIRsK2MufeXNSe313QvLO94TY3ZKG6I=
+			MCwhPTIiohTEiz3qUA2R8RiiWvUEbgGt5RZ4J0CU180=
 			</data>
 		</dict>
 		<key>Resources/assets/skins/yui/sleep_0.png</key>
@@ -1671,6 +1907,34 @@
 			<key>hash2</key>
 			<data>
 			JypnW6XeibBoCZ1xdLDK6YLVy7pl97QkULi4rLGddNg=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/yui/tired_0.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			sMajg0lBtuXoy5NZ975XRoUBLbGZyaN5ENTX+uVQwwc=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/yui/tired_1.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			lY9PPSNRLwwGKXkysxIPOw09vaunhpKYXpJNY5/NPTQ=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/yui/tired_2.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			iMq3m+Sf/mD8U4bBfCC15sPWeNsEEycoblV3GpiYiKA=
+			</data>
+		</dict>
+		<key>Resources/assets/skins/yui/tired_3.png</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			+gtvNDEX1VJy5CEWDUQ9f4sTBbJQX2f9ebbuPOKFnug=
 			</data>
 		</dict>
 		<key>Resources/assets/skins/yui/walk_0.png</key>
