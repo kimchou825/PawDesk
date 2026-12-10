@@ -844,6 +844,7 @@ struct SystemStatusSample {
     var isPluggedIn: Bool         // AC power or actively charging
     var cpuPercent: Double        // 0...100 total CPU busy
     var thermalSerious: Bool      // ProcessInfo.thermalState >= .serious
+    var thermalState: ProcessInfo.ThermalState
 }
 
 final class SystemStatusMonitor {
@@ -880,6 +881,12 @@ final class SystemStatusMonitor {
         queue.async { [weak self] in
             self?.timer?.cancel()
             self?.timer = nil
+        }
+    }
+
+    func refreshNow() {
+        queue.async { [weak self] in
+            self?.tick()
         }
     }
 
@@ -946,7 +953,8 @@ final class SystemStatusMonitor {
             batteryPercent: pct,
             isPluggedIn: plugged,
             cpuPercent: cpu,
-            thermalSerious: serious
+            thermalSerious: serious,
+            thermalState: thermal
         )
     }
 
@@ -1036,7 +1044,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var screenCaptureFailed: Bool = false
     var followMouseScreen: Bool = true
     var hideInScreenShare: Bool = (UserDefaults.standard.object(forKey: "hideInScreenShareEnabled") as? Bool) ?? true
-    var hideInFullscreen: Bool = (UserDefaults.standard.object(forKey: "hideInFullscreenEnabled") as? Bool) ?? true
+    var hideInFullscreen: Bool = (UserDefaults.standard.object(forKey: "hideInFullscreenEnabled") as? Bool) ?? false
     var isHiddenForFullscreen: Bool = false
     var lastFullscreenCheckTime: Date = .distantPast
     private let fullscreenCheckQueue = DispatchQueue(label: "com.pawdesk.fullscreen", qos: .utility)
@@ -1181,6 +1189,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let aiMonitor = AIAgentMonitor()
     private var aiMonitorPanelController: AIMonitorPanelController?
     let systemStatusMonitor = SystemStatusMonitor()
+    private var latestSystemStatus: SystemStatusSample? = nil
     private var activeLowBatteryActionId: String? = "tired"
     private var activeHighCpuActionId: String? = "heat"
     private var systemLowBatteryActive = false
@@ -1788,6 +1797,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         window.backgroundColor = .clear
         window.hasShadow = false
         window.level = .statusBar
+        window.isFloatingPanel = true
         window.hidesOnDeactivate = false
         window.ignoresMouseEvents = false
 
@@ -1808,6 +1818,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         mirrorWindow.backgroundColor = .clear
         mirrorWindow.hasShadow = false
         mirrorWindow.level = .statusBar
+        mirrorWindow.isFloatingPanel = true
         mirrorWindow.ignoresMouseEvents = true
         mirrorWindow.hidesOnDeactivate = false
         mirrorPetView = PetView(frame: NSRect(origin: .zero, size: NSSize(width: 10, height: 10)))
@@ -2017,6 +2028,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(menuItem("今日战绩", symbol: "chart.bar", action: #selector(showDailyStats)))
 
+        let sysMenu = NSMenu()
+        sysMenu.identifier = NSUserInterfaceItemIdentifier("systemStatusMenu")
+        sysMenu.delegate = self
+        populateSystemStatusMenu(sysMenu)
+        let sysItem = menuItem(systemStatusMenuTitle(), symbol: "cpu")
+        sysItem.identifier = NSUserInterfaceItemIdentifier("systemStatusRootItem")
+        sysItem.submenu = sysMenu
+        menu.addItem(sysItem)
+
         let aiMenu = NSMenu()
         aiMenu.identifier = NSUserInterfaceItemIdentifier("aiMonitorMenu")
         aiMenu.delegate = self
@@ -2067,10 +2087,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let id = menu.identifier?.rawValue ?? ""
         if id == "aiMonitorMenu" {
             populateAIMonitorMenu(menu)
+        } else if id == "systemStatusMenu" {
+            populateSystemStatusMenu(menu)
         } else if id == "rootMenu" {
             if let aiItem = menu.items.first(where: { $0.identifier?.rawValue == "aiMonitorRootItem" }) {
                 let runCount = aiMonitor.snapshot.totalRunningCount
                 aiItem.title = runCount > 0 ? "AI 助手（\(runCount) 个运行中）" : "AI 助手监控"
+            }
+            if let sysItem = menu.items.first(where: { $0.identifier?.rawValue == "systemStatusRootItem" }) {
+                sysItem.title = systemStatusMenuTitle()
             }
         } else {
             populateReminderMenu(menu)
@@ -2114,6 +2139,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// React to battery / CPU hysteresis flags. Never blocks the main thread beyond a cheap state check.
     private func handleSystemStatus(sample: SystemStatusSample, lowBatteryActive: Bool, highCpuActive: Bool) {
+        latestSystemStatus = sample
         let wasLowBatt = systemLowBatteryActive
         let wasHighCPU = systemHighCpuActive
         systemLowBatteryActive = lowBatteryActive
@@ -2229,6 +2255,101 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return "电量 \(pctText)，快充电啦 🔋"
     }
 
+    private func systemStatusMenuTitle() -> String {
+        if systemLowBatteryActive && systemHighCpuActive {
+            return "系统状态（低电量 / 高负载）"
+        }
+        if systemLowBatteryActive {
+            return "系统状态（低电量 ⚠️）"
+        }
+        if systemHighCpuActive {
+            return "系统状态（高负载 🔥）"
+        }
+        return "系统状态"
+    }
+
+    private func thermalStateText(_ state: ProcessInfo.ThermalState) -> String {
+        switch state {
+        case .nominal: return "正常"
+        case .fair: return "轻度升温"
+        case .serious: return "发热严重 🔥"
+        case .critical: return "过热警告 🔥"
+        @unknown default: return "未知"
+        }
+    }
+
+    private func populateSystemStatusMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
+        if let sample = latestSystemStatus {
+            let cpuInt = Int(sample.cpuPercent.rounded())
+            let cpuNote: String
+            if systemHighCpuActive {
+                cpuNote = "高负载触发中 🔥"
+            } else if sample.cpuPercent >= SystemStatusMonitor.cpuEnterThreshold || sample.thermalSerious {
+                cpuNote = "偏高（持续检测中）"
+            } else {
+                cpuNote = "正常"
+            }
+            let cpuItem = menuItem("CPU 占用：\(cpuInt)%（\(cpuNote)）", symbol: "cpu", action: #selector(refreshSystemStatusNow))
+            cpuItem.target = self
+            menu.addItem(cpuItem)
+
+            let thermalItem = menuItem("热压力：\(thermalStateText(sample.thermalState))", symbol: "thermometer.medium", action: #selector(refreshSystemStatusNow))
+            thermalItem.target = self
+            menu.addItem(thermalItem)
+
+            if sample.hasBattery, let pct = sample.batteryPercent {
+                let pctInt = Int(pct.rounded())
+                let battNote = systemLowBatteryActive ? "低电量触发中 ⚠️" : (sample.isPluggedIn ? "已插电" : "使用电池")
+                let battSymbol = sample.isPluggedIn ? "battery.100.bolt" : (systemLowBatteryActive ? "battery.25" : "battery.75")
+                let battItem = menuItem("电池电量：\(pctInt)%（\(battNote)）", symbol: battSymbol, action: #selector(refreshSystemStatusNow))
+                battItem.target = self
+                menu.addItem(battItem)
+            } else {
+                let battItem = menuItem("电池电量：无内置电池", symbol: "powerplug", action: #selector(refreshSystemStatusNow))
+                battItem.target = self
+                menu.addItem(battItem)
+            }
+
+            let linkageText: String
+            if systemLowBatteryActive && systemHighCpuActive {
+                linkageText = "低电量 + 高 CPU 联动中"
+            } else if systemLowBatteryActive {
+                linkageText = "低电量联动中"
+            } else if systemHighCpuActive {
+                linkageText = "高 CPU 联动中"
+            } else {
+                linkageText = "正常待命"
+            }
+            let linkageItem = menuItem("桌宠联动：\(linkageText)", symbol: "pawprint", action: #selector(refreshSystemStatusNow))
+            linkageItem.target = self
+            menu.addItem(linkageItem)
+        } else {
+            let loadingItem = menuItem("正在采集 CPU 与电量数据…", symbol: "hourglass")
+            loadingItem.isEnabled = false
+            menu.addItem(loadingItem)
+        }
+
+        menu.addItem(.separator())
+        let refreshItem = menuItem("立即刷新采样", symbol: "arrow.clockwise", action: #selector(refreshSystemStatusNow))
+        refreshItem.target = self
+        menu.addItem(refreshItem)
+    }
+
+    @objc private func refreshSystemStatusNow() {
+        systemStatusMonitor.refreshNow()
+        if let sample = latestSystemStatus {
+            let cpuInt = Int(sample.cpuPercent.rounded())
+            if sample.hasBattery, let pct = sample.batteryPercent {
+                showBubble("CPU \(cpuInt)% · 电量 \(Int(pct.rounded()))%", duration: 2.2)
+            } else {
+                showBubble("当前 CPU 占用 \(cpuInt)%", duration: 2.2)
+            }
+        } else {
+            showBubble("正在刷新系统状态…", duration: 1.8)
+        }
+    }
+
     private func populateAIMonitorMenu(_ menu: NSMenu) {
         menu.removeAllItems()
         let snap = aiMonitor.snapshot
@@ -2239,7 +2360,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
 
         if !snap.hasAnyInstalled {
-            let empty = menuItem("未检测到 Codex / Antigravity（点击查看配置）", symbol: "info.circle", action: #selector(showAIMonitorPanel))
+            let empty = menuItem("未检测到 Codex / Antigravity / Trae（点击查看配置）", symbol: "info.circle", action: #selector(showAIMonitorPanel))
             empty.target = self
             menu.addItem(empty)
         } else {
@@ -2248,17 +2369,40 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let stateTxt = cCount > 0 ? "运行中 (\(cCount))" : "空闲"
                 let quotaTxt = snap.codex.compactQuotaSummary
                 let line = quotaTxt.isEmpty ? "Codex · \(stateTxt)" : "Codex · \(stateTxt) · \(quotaTxt)"
-                let item = menuItem(line, symbol: cCount > 0 ? "circle.fill" : "circle")
-                item.isEnabled = false
+                let item = menuItem(line, symbol: cCount > 0 ? "circle.fill" : "circle", action: #selector(showAIMonitorPanel))
+                item.target = self
                 menu.addItem(item)
+
+                let tok = snap.codex.dailyTokens
+                if tok.hasUsage {
+                    let tokLine = "  今日 Token：\(AIAgentMonitor.formatTokenCount(tok.totalTokens))（入 \(AIAgentMonitor.formatTokenCount(tok.inputTokens)) · 缓 \(AIAgentMonitor.formatTokenCount(tok.cacheReadTokens)) · 出 \(AIAgentMonitor.formatTokenCount(tok.outputTokens))）"
+                    let tokItem = menuItem(tokLine, symbol: "chart.bar.xaxis")
+                    tokItem.isEnabled = false
+                    menu.addItem(tokItem)
+                }
             }
             if snap.antigravity.isInstalled {
                 let aCount = snap.antigravity.runningSessions.count
                 let stateTxt = aCount > 0 ? "运行中 (\(aCount))" : "空闲"
                 let quotaTxt = snap.antigravity.compactQuotaSummary
                 let line = quotaTxt.isEmpty ? "Antigravity · \(stateTxt)" : "Antigravity · \(stateTxt) · \(quotaTxt)"
-                let item = menuItem(line, symbol: aCount > 0 ? "circle.fill" : "circle")
-                item.isEnabled = false
+                let item = menuItem(line, symbol: aCount > 0 ? "circle.fill" : "circle", action: #selector(showAIMonitorPanel))
+                item.target = self
+                menu.addItem(item)
+
+                let tok = snap.antigravity.dailyTokens
+                if tok.hasUsage {
+                    let tokLine = "  今日 Token：\(AIAgentMonitor.formatTokenCount(tok.totalTokens))（入 \(AIAgentMonitor.formatTokenCount(tok.inputTokens)) · 缓 \(AIAgentMonitor.formatTokenCount(tok.cacheReadTokens)) · 出 \(AIAgentMonitor.formatTokenCount(tok.outputTokens))）"
+                    let tokItem = menuItem(tokLine, symbol: "chart.bar.xaxis")
+                    tokItem.isEnabled = false
+                    menu.addItem(tokItem)
+                }
+            }
+            if snap.trae.isInstalled {
+                let tCount = snap.trae.runningSessions.count
+                let stateTxt = tCount > 0 ? "运行中 (\(tCount))" : "空闲"
+                let item = menuItem("Trae · \(stateTxt)", symbol: tCount > 0 ? "circle.fill" : "circle", action: #selector(showAIMonitorPanel))
+                item.target = self
                 menu.addItem(item)
             }
         }
@@ -2278,6 +2422,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let hookInstalled = (snap.antigravity.hookStatus == .installed)
             let hookTitle = hookInstalled ? "Antigravity 实时 Hook：已接入（点此卸载）" : "一键接入 Antigravity 实时会话 Hook"
             let hookItem = menuItem(hookTitle, symbol: hookInstalled ? "checkmark.circle" : "link.badge.plus", action: #selector(toggleAntigravityHookFromMenu))
+            hookItem.target = self
+            menu.addItem(hookItem)
+        }
+
+        if snap.trae.isInstalled {
+            let hookInstalled = (snap.trae.hookStatus == .installed)
+            let hookTitle = hookInstalled ? "Trae 实时 Hook：已接入（点此卸载）" : "一键接入 Trae 实时会话 Hook"
+            let hookItem = menuItem(hookTitle, symbol: hookInstalled ? "checkmark.circle" : "link.badge.plus", action: #selector(toggleTraeHookFromMenu))
             hookItem.target = self
             menu.addItem(hookItem)
         }
@@ -2315,6 +2467,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             let res = aiMonitor.installAntigravityHook()
             showBubble(res.ok ? "Antigravity 实时会话已接入 ✅" : "接入失败：\(res.message)", duration: 3.0)
+        }
+        aiMonitor.refreshNow(includeQuota: false)
+    }
+
+    @objc func toggleTraeHookFromMenu() {
+        if aiMonitor.snapshot.trae.hookStatus == .installed {
+            let res = aiMonitor.uninstallTraeHook()
+            showBubble(res.ok ? "已卸载 Trae 实时 Hook" : "卸载失败：\(res.message)", duration: 2.6)
+        } else {
+            let res = aiMonitor.installTraeHook()
+            showBubble(res.ok ? "Trae 实时会话已接入 ✅" : "接入失败：\(res.message)", duration: 3.0)
         }
         aiMonitor.refreshNow(includeQuota: false)
     }
@@ -2985,8 +3148,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func applyFullscreenBehavior() {
         let behavior: NSWindow.CollectionBehavior = hideInFullscreen
-            ? [.canJoinAllSpaces]
-            : [.canJoinAllSpaces, .fullScreenAuxiliary]
+            ? [.canJoinAllSpaces, .ignoresCycle]
+            : [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         window?.collectionBehavior = behavior
         mirrorWindow?.collectionBehavior = behavior
     }
@@ -2995,6 +3158,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hideInFullscreen.toggle()
         UserDefaults.standard.set(hideInFullscreen, forKey: "hideInFullscreenEnabled")
         applyFullscreenBehavior()
+        if !hideInFullscreen, window != nil {
+            // Re-order so WindowServer immediately re-registers .fullScreenAuxiliary for fullscreen Spaces
+            window.orderOut(nil)
+            mirrorWindow?.orderOut(nil)
+        }
         updateFullscreenVisibility(force: true)
         statusItem.menu = buildMenu(includeEasterEggs: true)
         showBubble(hideInFullscreen ? "全屏时我会自动躲起来 🫥" : "已关闭全屏自动隐藏", duration: 2.2)
@@ -3002,6 +3170,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func onWorkspaceSpaceOrAppChanged() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            self?.updateFullscreenVisibility(force: true)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
             self?.updateFullscreenVisibility(force: true)
         }
     }
@@ -5350,11 +5521,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 enum AIProviderKind: String, CaseIterable {
     case codex
     case antigravity
+    case trae
 
     var displayName: String {
         switch self {
         case .codex: return "Codex"
         case .antigravity: return "Antigravity"
+        case .trae: return "Trae"
         }
     }
 }
@@ -5413,6 +5586,23 @@ enum AgyHookStatus: Equatable {
     case invalidHooksJson(String)
 }
 
+struct AIDailyTokenUsage: Equatable {
+    var inputTokens: Int64 = 0
+    var cacheReadTokens: Int64 = 0
+    var outputTokens: Int64 = 0
+    var turns: Int = 0
+
+    var totalTokens: Int64 { inputTokens + cacheReadTokens + outputTokens }
+    var hasUsage: Bool { totalTokens > 0 || turns > 0 }
+
+    mutating func add(_ other: AIDailyTokenUsage) {
+        inputTokens += other.inputTokens
+        cacheReadTokens += other.cacheReadTokens
+        outputTokens += other.outputTokens
+        turns += other.turns
+    }
+}
+
 struct CodexSnapshot {
     var hasApp: Bool = false
     var cliPath: String? = nil
@@ -5424,12 +5614,12 @@ struct CodexSnapshot {
     var quotaRecordedAt: Date? = nil
     var runningSessions: [AIRunningSession] = []
     var lastCompleted: AIRecentCompleted? = nil
+    var dailyTokens: AIDailyTokenUsage = AIDailyTokenUsage()
 
     var isInstalled: Bool { hasApp || cliPath != nil || hasDataDir }
 
     var compactQuotaSummary: String {
-        guard let first = buckets.first else { return "" }
-        if first.isWindowExpired { return "额度窗口已刷新" }
+        guard let first = buckets.first, !first.isWindowExpired else { return "" }
         let pct = Int(first.remainingPercent.rounded())
         return "\(first.shortLabel)剩 \(pct)%"
     }
@@ -5447,13 +5637,11 @@ struct AntigravitySnapshot {
     var quotaError: String? = nil
     var runningSessions: [AIRunningSession] = []
     var lastCompleted: AIRecentCompleted? = nil
+    var dailyTokens: AIDailyTokenUsage = AIDailyTokenUsage()
 
     var isInstalled: Bool { hasApp || hasDataDir || cliStatus != .notInstalled }
 
     var compactQuotaSummary: String {
-        if isRefreshingQuota && buckets.isEmpty { return "查询额度中…" }
-        if case .notInstalled = cliStatus { return "需装 agy CLI 查额度" }
-        if case .notLoggedIn = cliStatus { return "agy 未登录" }
         let geminiBuckets = buckets.filter { $0.groupName.lowercased().contains("gemini") }
         let picked = geminiBuckets.isEmpty ? Array(buckets.prefix(2)) : Array(geminiBuckets.prefix(2))
         guard !picked.isEmpty else { return "" }
@@ -5461,13 +5649,27 @@ struct AntigravitySnapshot {
     }
 }
 
+struct TraeSnapshot {
+    var hasApp: Bool = false
+    var cliPath: String? = nil
+    var hasDataDir: Bool = false
+    var editionLabel: String = ""
+    var hookStatus: AgyHookStatus = .notInstalled
+    var isProcessRunning: Bool = false
+    var runningSessions: [AIRunningSession] = []
+    var lastCompleted: AIRecentCompleted? = nil
+
+    var isInstalled: Bool { hasApp || cliPath != nil || hasDataDir }
+}
+
 struct AIMonitorSnapshot {
     var codex: CodexSnapshot = CodexSnapshot()
     var antigravity: AntigravitySnapshot = AntigravitySnapshot()
+    var trae: TraeSnapshot = TraeSnapshot()
     var lastCheckedAt: Date = Date()
 
-    var hasAnyInstalled: Bool { codex.isInstalled || antigravity.isInstalled }
-    var totalRunningCount: Int { codex.runningSessions.count + antigravity.runningSessions.count }
+    var hasAnyInstalled: Bool { codex.isInstalled || antigravity.isInstalled || trae.isInstalled }
+    var totalRunningCount: Int { codex.runningSessions.count + antigravity.runningSessions.count + trae.runningSessions.count }
 }
 
 final class AIAgentMonitor {
@@ -5533,6 +5735,25 @@ final class AIAgentMonitor {
     private var cachedAgyPassiveCompleted: AIRecentCompleted? = nil
     private var lastRunningAppNames: [String] = []
 
+    // Cached per-file daily token usage (keyed by local day + mtime + size)
+    private struct CachedFileDailyTokens {
+        let dayKey: String
+        let mtime: Date
+        let size: UInt64
+        let usage: AIDailyTokenUsage
+    }
+    private var cachedTokenDayKey: String = ""
+    private var codexDailyTokenCache: [String: CachedFileDailyTokens] = [:]
+    private var agyDailyTokenCache: [String: CachedFileDailyTokens] = [:]
+    private var lastCodexTokenScanTime: Date = .distantPast
+    private var lastAgyTokenScanTime: Date = .distantPast
+    private var cachedCodexDailyTokens: AIDailyTokenUsage = AIDailyTokenUsage()
+    private var cachedAgyDailyTokens: AIDailyTokenUsage = AIDailyTokenUsage()
+
+    // Cached Trae CLI session index
+    private var traeIndexMTimeByPath: [String: Date] = [:]
+    private var traeTitleById: [String: String] = [:]
+
     // Cached Antigravity quota state (shared via scanQueue / quotaQueue handoff on main)
     private var cachedAgyBuckets: [AIQuotaBucket] = []
     private var cachedAgyQuotaUpdatedAt: Date? = nil
@@ -5543,6 +5764,7 @@ final class AIAgentMonitor {
     // Completion & low-quota dedup state
     private var prevRunningCodex: [String: (title: String, firstSeen: Date)] = [:]
     private var prevRunningAgy: [String: (title: String, firstSeen: Date)] = [:]
+    private var prevRunningTrae: [String: (title: String, firstSeen: Date)] = [:]
     private var warnedQuotaKeys: Set<String> = []
 
     // MARK: - Paths
@@ -5567,6 +5789,30 @@ final class AIAgentMonitor {
 
     static var geminiHookScriptPath: String {
         geminiConfigDir + "/pawdesk-agy-hook.sh"
+    }
+
+    static var traeHookScriptPath: String {
+        appSupportDir + "/pawdesk-trae-hook.sh"
+    }
+
+    static func traeHookConfigPaths(forInstall: Bool) -> [String] {
+        let fm = FileManager.default
+        let home = NSHomeDirectory()
+        let hasCN = fm.fileExists(atPath: home + "/.trae-cn")
+            || fm.fileExists(atPath: "/Applications/Trae CN.app")
+            || fm.fileExists(atPath: home + "/Applications/Trae CN.app")
+            || fm.fileExists(atPath: home + "/Library/Application Support/Trae CN")
+        let hasGlobal = fm.fileExists(atPath: home + "/.trae")
+            || fm.fileExists(atPath: "/Applications/Trae.app")
+            || fm.fileExists(atPath: home + "/Applications/Trae.app")
+            || fm.fileExists(atPath: home + "/Library/Application Support/Trae")
+        var paths: [String] = []
+        if hasCN { paths.append(home + "/.trae-cn/hooks.json") }
+        if hasGlobal { paths.append(home + "/.trae/hooks.json") }
+        if paths.isEmpty && forInstall {
+            paths.append(home + "/.trae/hooks.json")
+        }
+        return paths
     }
 
     // MARK: - Native CLI Hook Handler (`PawDesk --agy-hook`)
@@ -5801,7 +6047,7 @@ final class AIAgentMonitor {
         return (true, "已卸载 Antigravity 实时 Hook")
     }
 
-    private func writeHookWrapperScript(to scriptPath: String) -> String? {
+    private func writeHookWrapperScript(to scriptPath: String, flag: String = "--agy-hook") -> String? {
         let binPath = Bundle.main.executablePath ?? CommandLine.arguments.first ?? "/Applications/PawDesk.app/Contents/MacOS/PawDesk"
         let escapedBin = binPath.replacingOccurrences(of: "'", with: "'\\''")
         let script = """
@@ -5809,9 +6055,9 @@ final class AIAgentMonitor {
         # Managed by PawDesk AI Agent Monitor
         BIN='\(escapedBin)'
         if [ -x "$BIN" ]; then
-          exec "$BIN" --agy-hook
+          exec "$BIN" \(flag)
         elif [ -x "/Applications/PawDesk.app/Contents/MacOS/PawDesk" ]; then
-          exec "/Applications/PawDesk.app/Contents/MacOS/PawDesk" --agy-hook
+          exec "/Applications/PawDesk.app/Contents/MacOS/PawDesk" \(flag)
         else
           printf '{}\\n'
           exit 0
@@ -5828,8 +6074,234 @@ final class AIAgentMonitor {
 
     private func selfHealHookScriptIfInstalled() {
         if checkAntigravityHookStatus() == .installed {
-            _ = writeHookWrapperScript(to: Self.geminiHookScriptPath)
+            _ = writeHookWrapperScript(to: Self.geminiHookScriptPath, flag: "--agy-hook")
         }
+        if checkTraeHookStatus() == .installed {
+            _ = writeHookWrapperScript(to: Self.traeHookScriptPath, flag: "--trae-hook")
+        }
+    }
+
+    // MARK: - Trae Hook CLI & Installer
+
+    static func handleTraeHookCLI() {
+        defer {
+            FileHandle.standardOutput.write(Data("{}\n".utf8))
+        }
+        let stdinData = FileHandle.standardInput.readDataToEndOfFile()
+        guard !stdinData.isEmpty,
+              let json = try? JSONSerialization.jsonObject(with: stdinData) as? [String: Any] else {
+            return
+        }
+
+        func firstStr(_ keys: [String]) -> String? {
+            for k in keys {
+                if let v = json[k] as? String, !v.isEmpty { return v }
+            }
+            return nil
+        }
+
+        let sessionId = firstStr(["session_id", "sessionId", "conversation_id", "conversationId", "thread_id", "threadId"])
+            ?? "trae-default"
+        let eventName = firstStr(["hook_event_name", "hookEventName", "event", "event_name"]) ?? ""
+        let cwd = firstStr(["cwd", "workspace_path", "workspacePath"])
+            ?? (json["workspace_paths"] as? [String])?.first
+            ?? (json["workspacePaths"] as? [String])?.first
+            ?? ""
+        let model = firstStr(["model", "model_name", "modelName"]) ?? ""
+        var toolName = firstStr(["tool_name", "toolName"]) ?? ""
+        if toolName.isEmpty {
+            if let tc = json["tool_call"] as? [String: Any], let n = tc["name"] as? String { toolName = n }
+            else if let tc = json["toolCall"] as? [String: Any], let n = tc["name"] as? String { toolName = n }
+        }
+        let rawPrompt = firstStr(["prompt", "user_prompt", "userPrompt", "last_user_input", "lastUserInput"]) ?? ""
+
+        let fm = FileManager.default
+        try? fm.createDirectory(atPath: sessionsStoreDir, withIntermediateDirectories: true)
+        let safeId = sessionId.replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "_", options: .regularExpression)
+        let filePath = "\(sessionsStoreDir)/trae-\(safeId).json"
+        let now = Date().timeIntervalSince1970
+
+        var state: [String: Any] = [:]
+        if let prevData = try? Data(contentsOf: URL(fileURLWithPath: filePath)),
+           let prev = try? JSONSerialization.jsonObject(with: prevData) as? [String: Any] {
+            state = prev
+        }
+
+        state["sessionId"] = sessionId
+        if !cwd.isEmpty { state["cwd"] = cwd }
+        if !model.isEmpty { state["modelName"] = model }
+        if !rawPrompt.isEmpty {
+            let cleaned = rawPrompt
+                .replacingOccurrences(of: "\n", with: " ")
+                .replacingOccurrences(of: "\r", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleaned.isEmpty {
+                state["title"] = String(cleaned.prefix(48))
+            }
+        }
+
+        let lowered = eventName.lowercased()
+        if lowered == "stop" || lowered == "sessionend" || lowered == "session_end" || lowered == "subagentstop" || lowered == "taskcomplete" {
+            state["status"] = "idle"
+            state["phase"] = "已完成"
+        } else {
+            if (state["status"] as? String) != "running" || state["startedAt"] == nil {
+                state["startedAt"] = now
+            }
+            state["status"] = "running"
+            if lowered == "userpromptsubmit" || lowered == "user_prompt_submit" {
+                state["phase"] = "思考中…"
+            } else if lowered == "posttooluse" || lowered == "post_tool_use" {
+                state["phase"] = toolName.isEmpty ? "执行工具后处理…" : "刚执行 \(toolName)"
+            } else if lowered == "sessionstart" || lowered == "session_start" {
+                state["phase"] = "会话已启动"
+            } else {
+                state["phase"] = "运行中…"
+            }
+        }
+        state["updatedAt"] = now
+        state["lastEvent"] = eventName
+
+        if let out = try? JSONSerialization.data(withJSONObject: state, options: [.sortedKeys]) {
+            try? out.write(to: URL(fileURLWithPath: filePath), options: .atomic)
+        }
+    }
+
+    private func traeHooksEntryContainsPawDesk(_ entry: Any) -> Bool {
+        guard let group = entry as? [String: Any],
+              let hooks = group["hooks"] as? [[String: Any]] else { return false }
+        return hooks.contains { ($0["command"] as? String)?.contains("pawdesk-trae-hook.sh") == true }
+    }
+
+    func checkTraeHookStatus() -> AgyHookStatus {
+        let fm = FileManager.default
+        let configPaths = Self.traeHookConfigPaths(forInstall: false)
+        var sawInstalled = false
+        var invalidErr: String? = nil
+        for hooksPath in configPaths {
+            guard fm.fileExists(atPath: hooksPath) else { continue }
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: hooksPath)),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                invalidErr = "hooks.json 格式无法解析"
+                continue
+            }
+            if let hooksDict = root["hooks"] as? [String: Any] {
+                for (_, val) in hooksDict {
+                    if let list = val as? [Any], list.contains(where: { traeHooksEntryContainsPawDesk($0) }) {
+                        sawInstalled = true
+                        break
+                    }
+                }
+            }
+        }
+        if sawInstalled && fm.isExecutableFile(atPath: Self.traeHookScriptPath) {
+            return .installed
+        }
+        if let err = invalidErr { return .invalidHooksJson(err) }
+        return .notInstalled
+    }
+
+    func installTraeHook() -> (ok: Bool, message: String) {
+        let fm = FileManager.default
+        let scriptPath = Self.traeHookScriptPath
+        do {
+            try fm.createDirectory(atPath: Self.appSupportDir, withIntermediateDirectories: true)
+            try fm.createDirectory(atPath: Self.sessionsStoreDir, withIntermediateDirectories: true)
+        } catch {
+            return (false, "无法创建 PawDesk 配置目录：\(error.localizedDescription)")
+        }
+        if let err = writeHookWrapperScript(to: scriptPath, flag: "--trae-hook") {
+            return (false, err)
+        }
+
+        let escapedScript = scriptPath.replacingOccurrences(of: "'", with: "'\\''")
+        let hookGroup: [String: Any] = [
+            "matcher": "*",
+            "hooks": [
+                [
+                    "type": "command",
+                    "command": "'\(escapedScript)'",
+                    "timeout": 3
+                ]
+            ]
+        ]
+        let targetEvents = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"]
+        let configPaths = Self.traeHookConfigPaths(forInstall: true)
+
+        for hooksPath in configPaths {
+            let parentDir = (hooksPath as NSString).deletingLastPathComponent
+            do {
+                try fm.createDirectory(atPath: parentDir, withIntermediateDirectories: true)
+            } catch {
+                return (false, "无法创建 Trae 配置目录：\(error.localizedDescription)")
+            }
+            var rootDict: [String: Any] = ["version": 1]
+            if fm.fileExists(atPath: hooksPath) {
+                guard let data = try? Data(contentsOf: URL(fileURLWithPath: hooksPath)),
+                      let existing = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    return (false, "现有 \((hooksPath as NSString).lastPathComponent) 格式异常，为避免覆盖已停止")
+                }
+                rootDict = existing
+                if rootDict["version"] == nil { rootDict["version"] = 1 }
+            }
+            var hooksDict = (rootDict["hooks"] as? [String: Any]) ?? [:]
+            for ev in targetEvents {
+                var list = (hooksDict[ev] as? [Any]) ?? []
+                list.removeAll { traeHooksEntryContainsPawDesk($0) }
+                list.append(hookGroup)
+                hooksDict[ev] = list
+            }
+            rootDict["hooks"] = hooksDict
+            do {
+                let out = try JSONSerialization.data(withJSONObject: rootDict, options: [.prettyPrinted, .sortedKeys])
+                try out.write(to: URL(fileURLWithPath: hooksPath), options: .atomic)
+            } catch {
+                return (false, "写入 Trae hooks.json 失败：\(error.localizedDescription)")
+            }
+        }
+        return (true, "已安全接入 Trae 实时会话 Hook")
+    }
+
+    func uninstallTraeHook() -> (ok: Bool, message: String) {
+        let fm = FileManager.default
+        let home = NSHomeDirectory()
+        let allPaths = [home + "/.trae-cn/hooks.json", home + "/.trae/hooks.json"]
+        for hooksPath in allPaths {
+            guard fm.fileExists(atPath: hooksPath),
+                  let data = try? Data(contentsOf: URL(fileURLWithPath: hooksPath)),
+                  var rootDict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  var hooksDict = rootDict["hooks"] as? [String: Any] else { continue }
+            var changed = false
+            for (ev, val) in hooksDict {
+                guard var list = val as? [Any] else { continue }
+                let before = list.count
+                list.removeAll { traeHooksEntryContainsPawDesk($0) }
+                if list.count != before {
+                    changed = true
+                    if list.isEmpty {
+                        hooksDict.removeValue(forKey: ev)
+                    } else {
+                        hooksDict[ev] = list
+                    }
+                }
+            }
+            if changed {
+                rootDict["hooks"] = hooksDict
+                do {
+                    let out = try JSONSerialization.data(withJSONObject: rootDict, options: [.prettyPrinted, .sortedKeys])
+                    try out.write(to: URL(fileURLWithPath: hooksPath), options: .atomic)
+                } catch {
+                    return (false, "更新 Trae hooks.json 失败：\(error.localizedDescription)")
+                }
+            }
+        }
+        try? fm.removeItem(atPath: Self.traeHookScriptPath)
+        if let files = try? fm.contentsOfDirectory(atPath: Self.sessionsStoreDir) {
+            for f in files where f.hasPrefix("trae-") && f.hasSuffix(".json") {
+                try? fm.removeItem(atPath: "\(Self.sessionsStoreDir)/\(f)")
+            }
+        }
+        return (true, "已卸载 Trae 实时 Hook")
     }
 
     // MARK: - Core Scanning (Runs on scanQueue)
@@ -5845,10 +6317,11 @@ final class AIAgentMonitor {
         }
         let runningNames = lastRunningAppNames
 
-        let codexSnap = scanCodex(runningAppNames: runningNames, now: now)
+        let codexSnap = scanCodex(runningAppNames: runningNames, forceEnvCheck: forceEnvCheck, now: now)
         let agySnap = scanAntigravity(runningAppNames: runningNames, forceEnvCheck: forceEnvCheck, now: now)
+        let traeSnap = scanTrae(runningAppNames: runningNames, forceEnvCheck: forceEnvCheck, now: now)
 
-        let combined = AIMonitorSnapshot(codex: codexSnap, antigravity: agySnap, lastCheckedAt: now)
+        let combined = AIMonitorSnapshot(codex: codexSnap, antigravity: agySnap, trae: traeSnap, lastCheckedAt: now)
 
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
@@ -5910,6 +6383,19 @@ final class AIAgentMonitor {
         }
         prevRunningAgy = nextAgy
 
+        // Trae transitions
+        let curTraeIds = Set(newSnap.trae.runningSessions.map { $0.id })
+        for (id, info) in prevRunningTrae where !curTraeIds.contains(id) {
+            if now.timeIntervalSince(info.firstSeen) >= 4.0 {
+                finished.append((.trae, info.title))
+            }
+        }
+        var nextTrae: [String: (title: String, firstSeen: Date)] = [:]
+        for s in newSnap.trae.runningSessions {
+            nextTrae[s.id] = (s.title, prevRunningTrae[s.id]?.firstSeen ?? s.startedAt)
+        }
+        prevRunningTrae = nextTrae
+
         return finished
     }
 
@@ -5953,7 +6439,7 @@ final class AIAgentMonitor {
         return nil
     }
 
-    private func scanCodex(runningAppNames: [String], now: Date) -> CodexSnapshot {
+    private func scanCodex(runningAppNames: [String], forceEnvCheck: Bool, now: Date) -> CodexSnapshot {
         let fm = FileManager.default
         let home = NSHomeDirectory()
         let codexDir = home + "/.codex"
@@ -5976,6 +6462,7 @@ final class AIAgentMonitor {
         loadCodexSessionIndexIfNeeded(path: codexDir + "/session_index.jsonl")
 
         let sessionsRoot = codexDir + "/sessions"
+        snap.dailyTokens = computeCodexDailyTokens(sessionsRoot: sessionsRoot, now: now, force: forceEnvCheck)
         let recentFiles = findRecentCodexRolloutFiles(root: sessionsRoot, limit: 12)
         guard !recentFiles.isEmpty else { return snap }
 
@@ -6442,7 +6929,402 @@ final class AIAgentMonitor {
 
         snap.runningSessions = Array(runningById.values).sorted { $0.updatedAt > $1.updatedAt }
         snap.lastCompleted = latestCompleted
+        snap.dailyTokens = computeAntigravityDailyTokens(brainRoot: home + "/.gemini/antigravity/brain", now: now, force: forceEnvCheck)
         return snap
+    }
+
+    // MARK: - Daily Token Usage Aggregators
+
+    private static let tokenDayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = Calendar.current
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    private static func localDayKey(for date: Date) -> String {
+        tokenDayFormatter.string(from: date)
+    }
+
+    private static func int64Value(_ raw: Any?) -> Int64 {
+        if let n = raw as? NSNumber { return n.int64Value }
+        if let i = raw as? Int64 { return i }
+        if let i = raw as? Int { return Int64(i) }
+        if let s = raw as? String, let v = Int64(s) { return v }
+        return 0
+    }
+
+    static func formatTokenCount(_ count: Int64) -> String {
+        if count < 1_000 {
+            return "\(count)"
+        } else if count < 1_000_000 {
+            return String(format: "%.1fK", Double(count) / 1_000.0)
+        } else {
+            return String(format: "%.2fM", Double(count) / 1_000_000.0)
+        }
+    }
+
+    private func rolloverTokenCachesIfNeeded(dayKey: String) {
+        if cachedTokenDayKey != dayKey {
+            cachedTokenDayKey = dayKey
+            codexDailyTokenCache.removeAll()
+            agyDailyTokenCache.removeAll()
+            cachedCodexDailyTokens = AIDailyTokenUsage()
+            cachedAgyDailyTokens = AIDailyTokenUsage()
+            lastCodexTokenScanTime = .distantPast
+            lastAgyTokenScanTime = .distantPast
+        }
+    }
+
+    // MARK: - Trae Scanner (IDE Hook + trae-cli Rollout Logs)
+
+    private func scanTrae(runningAppNames: [String], forceEnvCheck: Bool, now: Date) -> TraeSnapshot {
+        let fm = FileManager.default
+        let home = NSHomeDirectory()
+        var snap = TraeSnapshot()
+
+        let hasCNApp = fm.fileExists(atPath: "/Applications/Trae CN.app") || fm.fileExists(atPath: home + "/Applications/Trae CN.app")
+        let hasGlobalApp = fm.fileExists(atPath: "/Applications/Trae.app") || fm.fileExists(atPath: home + "/Applications/Trae.app")
+        snap.hasApp = hasCNApp || hasGlobalApp
+
+        snap.cliPath = resolveBinary("trae-cli", extraCandidates: [
+            home + "/.local/bin/trae-cli",
+            "/opt/homebrew/bin/trae-cli",
+            "/usr/local/bin/trae-cli"
+        ]) ?? resolveBinary("traex", extraCandidates: [
+            home + "/.local/bin/traex",
+            "/opt/homebrew/bin/traex",
+            "/usr/local/bin/traex"
+        ]) ?? resolveBinary("trae-agent", extraCandidates: [
+            home + "/.local/bin/trae-agent",
+            "/opt/homebrew/bin/trae-agent",
+            "/usr/local/bin/trae-agent"
+        ]) ?? resolveBinary("trae", extraCandidates: [
+            home + "/.local/bin/trae",
+            "/opt/homebrew/bin/trae",
+            "/usr/local/bin/trae"
+        ])
+
+        let hasCNDir = fm.fileExists(atPath: home + "/.trae-cn") || fm.fileExists(atPath: home + "/Library/Application Support/Trae CN")
+        let hasGlobalDir = fm.fileExists(atPath: home + "/.trae") || fm.fileExists(atPath: home + "/Library/Application Support/Trae")
+        snap.hasDataDir = hasCNDir || hasGlobalDir
+
+        if hasCNApp && hasGlobalApp {
+            snap.editionLabel = "CN + 国际版"
+        } else if hasCNApp || hasCNDir {
+            snap.editionLabel = "CN"
+        } else if hasGlobalApp {
+            snap.editionLabel = "国际版"
+        } else if snap.cliPath != nil {
+            snap.editionLabel = "CLI"
+        }
+
+        guard snap.isInstalled else { return snap }
+
+        snap.isProcessRunning = runningAppNames.contains { $0.contains("trae") }
+        snap.hookStatus = checkTraeHookStatus()
+
+        // Layer 1: Real-time IDE Hook sessions from agent-sessions/trae-*.json
+        var runningById: [String: AIRunningSession] = [:]
+        var latestCompleted: AIRecentCompleted? = nil
+
+        if let files = try? fm.contentsOfDirectory(atPath: Self.sessionsStoreDir) {
+            for f in files where f.hasPrefix("trae-") && f.hasSuffix(".json") {
+                let p = "\(Self.sessionsStoreDir)/\(f)"
+                guard let data = try? Data(contentsOf: URL(fileURLWithPath: p)),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let sid = obj["sessionId"] as? String else { continue }
+                let status = (obj["status"] as? String) ?? "idle"
+                let updatedEpoch = (obj["updatedAt"] as? Double) ?? 0
+                let startedEpoch = (obj["startedAt"] as? Double) ?? updatedEpoch
+                let updatedAt = Date(timeIntervalSince1970: updatedEpoch)
+                let startedAt = Date(timeIntervalSince1970: startedEpoch)
+                let cwd = (obj["cwd"] as? String) ?? ""
+                let ws = cwd.isEmpty ? "" : (cwd as NSString).lastPathComponent
+                let rawTitle = (obj["title"] as? String) ?? ""
+                let title = !rawTitle.isEmpty ? rawTitle : (!ws.isEmpty ? ws : "Trae 会话")
+                let model = (obj["modelName"] as? String) ?? ""
+                let phase = (obj["phase"] as? String) ?? "运行中…"
+
+                if status == "running" && now.timeIntervalSince(updatedAt) <= 600.0 {
+                    runningById[sid] = AIRunningSession(
+                        provider: .trae,
+                        id: sid,
+                        title: title,
+                        workspace: ws,
+                        model: model,
+                        phase: phase,
+                        sourceTag: "Hook",
+                        startedAt: startedAt,
+                        updatedAt: updatedAt
+                    )
+                } else if status == "idle" {
+                    if now.timeIntervalSince(updatedAt) > 7 * 86400 {
+                        try? fm.removeItem(atPath: p)
+                    } else if latestCompleted == nil || updatedAt > latestCompleted!.completedAt {
+                        latestCompleted = AIRecentCompleted(
+                            provider: .trae,
+                            id: sid,
+                            title: title,
+                            completedAt: updatedAt
+                        )
+                    }
+                }
+            }
+        }
+
+        // Layer 2: Passive trae-cli rollout logs (~/.trae/cli/sessions & ~/.trae-cn/cli/sessions)
+        let cliRoots = [home + "/.trae/cli", home + "/.trae-cn/cli"]
+        var sessionRoots: [String] = []
+        for cliRoot in cliRoots {
+            loadTraeSessionIndexIfNeeded(path: cliRoot + "/session_index.jsonl")
+            let sRoot = cliRoot + "/sessions"
+            if fm.fileExists(atPath: sRoot) {
+                sessionRoots.append(sRoot)
+                let recentFiles = findRecentCodexRolloutFiles(root: sRoot, limit: 12)
+                for entry in recentFiles {
+                    guard let parsed = parseCodexRolloutCached(path: entry.path, mtime: entry.mtime, size: entry.size) else { continue }
+                    if runningById[parsed.sessionId] != nil { continue }
+                    let age = now.timeIntervalSince(entry.mtime)
+                    let title = traeTitleById[parsed.sessionId]
+                        ?? (parsed.cwd.isEmpty ? "Trae CLI 会话" : (parsed.cwd as NSString).lastPathComponent)
+                    let ws = parsed.cwd.isEmpty ? "" : (parsed.cwd as NSString).lastPathComponent
+                    if parsed.isRunning && age <= 240.0 {
+                        runningById[parsed.sessionId] = AIRunningSession(
+                            provider: .trae,
+                            id: parsed.sessionId,
+                            title: title,
+                            workspace: ws,
+                            model: parsed.model,
+                            phase: parsed.phase,
+                            sourceTag: "CLI",
+                            startedAt: parsed.startedAt,
+                            updatedAt: entry.mtime
+                        )
+                    } else if parsed.isCompleted {
+                        if latestCompleted == nil || entry.mtime > latestCompleted!.completedAt {
+                            latestCompleted = AIRecentCompleted(
+                                provider: .trae,
+                                id: parsed.sessionId,
+                                title: title,
+                                completedAt: entry.mtime
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        snap.runningSessions = Array(runningById.values).sorted { $0.updatedAt > $1.updatedAt }
+        snap.lastCompleted = latestCompleted
+        return snap
+    }
+
+    private func loadTraeSessionIndexIfNeeded(path: String) {
+        let fm = FileManager.default
+        guard let attrs = try? fm.attributesOfItem(atPath: path),
+              let mtime = attrs[.modificationDate] as? Date,
+              traeIndexMTimeByPath[path] != mtime else {
+            return
+        }
+        traeIndexMTimeByPath[path] = mtime
+        guard let content = try? String(contentsOfFile: path, encoding: .utf8) else { return }
+        for line in content.split(separator: "\n") {
+            guard let data = line.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let id = obj["id"] as? String,
+                  let name = obj["thread_name"] as? String, !name.isEmpty else { continue }
+            traeTitleById[id] = name
+        }
+    }
+
+    private func computeCodexDailyTokens(sessionsRoot: String, now: Date, force: Bool) -> AIDailyTokenUsage {
+        let startOfToday = Calendar.current.startOfDay(for: now)
+        let dayKey = Self.localDayKey(for: now)
+        rolloverTokenCachesIfNeeded(dayKey: dayKey)
+        if !force && now.timeIntervalSince(lastCodexTokenScanTime) < 12.0 {
+            return cachedCodexDailyTokens
+        }
+        lastCodexTokenScanTime = now
+
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: sessionsRoot) else {
+            cachedCodexDailyTokens = AIDailyTokenUsage()
+            return cachedCodexDailyTokens
+        }
+
+        var todayFiles: [(path: String, mtime: Date, size: UInt64)] = []
+        let years = ((try? fm.contentsOfDirectory(atPath: sessionsRoot)) ?? []).filter { $0.count == 4 && Int($0) != nil }.sorted(by: >).prefix(2)
+        for y in years {
+            let yDir = "\(sessionsRoot)/\(y)"
+            let months = ((try? fm.contentsOfDirectory(atPath: yDir)) ?? []).filter { Int($0) != nil }.sorted(by: >).prefix(2)
+            for m in months {
+                let mDir = "\(yDir)/\(m)"
+                let days = ((try? fm.contentsOfDirectory(atPath: mDir)) ?? []).filter { Int($0) != nil }.sorted(by: >).prefix(5)
+                for d in days {
+                    let dDir = "\(mDir)/\(d)"
+                    let files = ((try? fm.contentsOfDirectory(atPath: dDir)) ?? []).filter { $0.hasSuffix(".jsonl") }
+                    for f in files {
+                        let p = "\(dDir)/\(f)"
+                        if let attrs = try? fm.attributesOfItem(atPath: p),
+                           let mt = attrs[.modificationDate] as? Date,
+                           mt >= startOfToday {
+                            let sz = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+                            todayFiles.append((p, mt, sz))
+                        }
+                    }
+                }
+            }
+        }
+
+        var total = AIDailyTokenUsage()
+        for entry in todayFiles {
+            if let hit = codexDailyTokenCache[entry.path],
+               hit.dayKey == dayKey && hit.mtime == entry.mtime && hit.size == entry.size {
+                total.add(hit.usage)
+                continue
+            }
+            let u = parseCodexFileDailyTokens(path: entry.path, startOfToday: startOfToday)
+            codexDailyTokenCache[entry.path] = CachedFileDailyTokens(dayKey: dayKey, mtime: entry.mtime, size: entry.size, usage: u)
+            total.add(u)
+        }
+        cachedCodexDailyTokens = total
+        return total
+    }
+
+    private func parseCodexFileDailyTokens(path: String, startOfToday: Date) -> AIDailyTokenUsage {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              let text = String(data: data, encoding: .utf8) else {
+            return AIDailyTokenUsage()
+        }
+        var usage = AIDailyTokenUsage()
+        var prevTotalIn: Int64 = 0
+        var prevTotalCached: Int64 = 0
+        var prevTotalOut: Int64 = 0
+        var sawCumulative = false
+
+        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: true) {
+            guard rawLine.contains("token_count") || rawLine.contains("token_usage_record") else { continue }
+            guard let d = rawLine.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { continue }
+            let topType = (obj["type"] as? String) ?? ""
+            let payload = obj["payload"] as? [String: Any]
+            let subType = (payload?["type"] as? String) ?? ""
+            let tsStr = (obj["timestamp"] as? String) ?? (payload?["timestamp"] as? String)
+            let eventDate = tsStr.flatMap { Self.parseISO8601($0) }
+            let isToday = eventDate.map { $0 >= startOfToday } ?? true
+
+            if topType == "event_msg" && subType == "token_count",
+               let info = payload?["info"] as? [String: Any] {
+                if let tot = info["total_token_usage"] as? [String: Any] {
+                    sawCumulative = true
+                    let curIn = Self.int64Value(tot["input_tokens"])
+                    let curCached = Self.int64Value(tot["cached_input_tokens"] ?? tot["cache_read_tokens"])
+                    let curOut = Self.int64Value(tot["output_tokens"])
+                    let dIn = max(0, curIn - prevTotalIn)
+                    let dCached = max(0, curCached - prevTotalCached)
+                    let dOut = max(0, curOut - prevTotalOut)
+                    if dIn + dOut > 0 {
+                        prevTotalIn = max(prevTotalIn, curIn)
+                        prevTotalCached = max(prevTotalCached, curCached)
+                        prevTotalOut = max(prevTotalOut, curOut)
+                        if isToday {
+                            usage.inputTokens += max(0, dIn - dCached)
+                            usage.cacheReadTokens += dCached
+                            usage.outputTokens += dOut
+                            usage.turns += 1
+                        }
+                    }
+                } else if !sawCumulative, let last = info["last_token_usage"] as? [String: Any], isToday {
+                    let curIn = Self.int64Value(last["input_tokens"])
+                    let curCached = Self.int64Value(last["cached_input_tokens"] ?? last["cache_read_tokens"])
+                    let curOut = Self.int64Value(last["output_tokens"])
+                    if curIn + curOut > 0 {
+                        usage.inputTokens += max(0, curIn - curCached)
+                        usage.cacheReadTokens += curCached
+                        usage.outputTokens += curOut
+                        usage.turns += 1
+                    }
+                }
+            } else if topType == "token_usage_record" && isToday {
+                let src = payload ?? obj
+                let curIn = Self.int64Value(src["input_tokens"])
+                let curCached = Self.int64Value(src["cached_input_tokens"] ?? src["cache_read_tokens"])
+                let curOut = Self.int64Value(src["output_tokens"])
+                if curIn + curOut > 0 {
+                    usage.inputTokens += max(0, curIn - curCached)
+                    usage.cacheReadTokens += curCached
+                    usage.outputTokens += curOut
+                    usage.turns += 1
+                }
+            }
+        }
+        return usage
+    }
+
+    private func computeAntigravityDailyTokens(brainRoot: String, now: Date, force: Bool) -> AIDailyTokenUsage {
+        let startOfToday = Calendar.current.startOfDay(for: now)
+        let dayKey = Self.localDayKey(for: now)
+        rolloverTokenCachesIfNeeded(dayKey: dayKey)
+        if !force && now.timeIntervalSince(lastAgyTokenScanTime) < 12.0 {
+            return cachedAgyDailyTokens
+        }
+        lastAgyTokenScanTime = now
+
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: brainRoot),
+              let convDirs = try? fm.contentsOfDirectory(atPath: brainRoot) else {
+            cachedAgyDailyTokens = AIDailyTokenUsage()
+            return cachedAgyDailyTokens
+        }
+
+        var total = AIDailyTokenUsage()
+        for convId in convDirs {
+            let logPath = "\(brainRoot)/\(convId)/.system_generated/logs/transcript.jsonl"
+            guard let attrs = try? fm.attributesOfItem(atPath: logPath),
+                  let mt = attrs[.modificationDate] as? Date,
+                  mt >= startOfToday else { continue }
+            let sz = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+            if let hit = agyDailyTokenCache[logPath],
+               hit.dayKey == dayKey && hit.mtime == mt && hit.size == sz {
+                total.add(hit.usage)
+                continue
+            }
+            let u = parseAntigravityFileDailyTokens(path: logPath, startOfToday: startOfToday)
+            agyDailyTokenCache[logPath] = CachedFileDailyTokens(dayKey: dayKey, mtime: mt, size: sz, usage: u)
+            total.add(u)
+        }
+        cachedAgyDailyTokens = total
+        return total
+    }
+
+    private func parseAntigravityFileDailyTokens(path: String, startOfToday: Date) -> AIDailyTokenUsage {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              let text = String(data: data, encoding: .utf8) else {
+            return AIDailyTokenUsage()
+        }
+        var usage = AIDailyTokenUsage()
+        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: true) {
+            guard rawLine.contains("input_tokens") || rawLine.contains("output_tokens") else { continue }
+            guard let d = rawLine.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { continue }
+            if let tsStr = obj["created_at"] as? String,
+               let dt = Self.parseISO8601(tsStr),
+               dt < startOfToday {
+                continue
+            }
+            let inTok = Self.int64Value(obj["input_tokens"]) + Self.int64Value(obj["cache_creation_tokens"])
+            let cacheTok = Self.int64Value(obj["cache_read_tokens"])
+            let outTok = Self.int64Value(obj["output_tokens"])
+            if inTok + cacheTok + outTok > 0 {
+                usage.inputTokens += inTok
+                usage.cacheReadTokens += cacheTok
+                usage.outputTokens += outTok
+                usage.turns += 1
+            }
+        }
+        return usage
     }
 
     private func parseAntigravityTranscriptTailCached(convId: String, path: String, mtime: Date, size: UInt64) -> ParsedAgyTranscript? {
@@ -6795,6 +7677,13 @@ final class AIAgentMonitor {
                 if let lc = snap.antigravity.lastCompleted {
                     print("  [Agy LastDone] \(lc.title) (\(formatRelativeAgo(lc.completedAt)))")
                 }
+                print("Trae: installed=\(snap.trae.isInstalled) app=\(snap.trae.hasApp) edition=\(snap.trae.editionLabel) cli=\(snap.trae.cliPath ?? "nil") dir=\(snap.trae.hasDataDir) hook=\(snap.trae.hookStatus) running=\(snap.trae.runningSessions.count)")
+                for s in snap.trae.runningSessions {
+                    print("  [Trae Active] \(s.title) | \(s.phase) | \(s.sourceTag)")
+                }
+                if let lc = snap.trae.lastCompleted {
+                    print("  [Trae LastDone] \(lc.title) (\(formatRelativeAgo(lc.completedAt)))")
+                }
             }
         }
         mon.refreshNow(includeQuota: true)
@@ -7010,15 +7899,18 @@ final class AIMonitorPanelController: NSObject, NSWindowDelegate {
         }
 
         if !snapshot.hasAnyInstalled {
-            headerBadgeLabel?.stringValue = "⚪️ 未检测到本机 Codex 或 Antigravity（静默休眠中）"
+            headerBadgeLabel?.stringValue = "未检测到已安装的 AI 助手"
             headerBadgeLabel?.textColor = .secondaryLabelColor
         } else if snapshot.totalRunningCount > 0 {
-            headerBadgeLabel?.stringValue = "🟢 当前 \(snapshot.totalRunningCount) 个 AI 会话正在运行"
+            headerBadgeLabel?.stringValue = "● \(snapshot.totalRunningCount) 个会话运行中"
             headerBadgeLabel?.textColor = .systemGreen
         } else {
-            headerBadgeLabel?.stringValue = "⚪️ 全部空闲 · 更新于 \(AIAgentMonitor.formatRelativeAgo(snapshot.lastCheckedAt))"
+            headerBadgeLabel?.stringValue = "全部空闲"
             headerBadgeLabel?.textColor = .secondaryLabelColor
         }
+
+        let scrollView = stack.enclosingScrollView
+        let savedOrigin = scrollView?.contentView.bounds.origin
 
         for v in stack.arrangedSubviews {
             stack.removeArrangedSubview(v)
@@ -7026,16 +7918,31 @@ final class AIMonitorPanelController: NSObject, NSWindowDelegate {
         }
 
         let cardWidth: CGFloat = 436
-        let codexCard = makeCodexCard(snapshot.codex, width: cardWidth)
-        let agyCard = makeAntigravityCard(snapshot.antigravity, width: cardWidth)
-        stack.addArrangedSubview(codexCard)
-        stack.addArrangedSubview(agyCard)
+        if !snapshot.hasAnyInstalled {
+            let emptyLbl = NSTextField(wrappingLabelWithString: "暂未检测到 Codex、Antigravity 或 Trae。")
+            emptyLbl.font = NSFont.systemFont(ofSize: 12)
+            emptyLbl.textColor = .secondaryLabelColor
+            emptyLbl.preferredMaxLayoutWidth = cardWidth
+            stack.addArrangedSubview(emptyLbl)
+        } else {
+            if snapshot.codex.isInstalled {
+                stack.addArrangedSubview(makeCodexCard(snapshot.codex, width: cardWidth))
+            }
+            if snapshot.antigravity.isInstalled {
+                stack.addArrangedSubview(makeAntigravityCard(snapshot.antigravity, width: cardWidth))
+            }
+            if snapshot.trae.isInstalled {
+                stack.addArrangedSubview(makeTraeCard(snapshot.trae, width: cardWidth))
+            }
+        }
 
-        let footer = NSTextField(wrappingLabelWithString: "说明：所有检测与额度读取仅在本机执行，不上传任何账号信息；未安装的 AI 工具自动静默跳过，不占后台资源。")
-        footer.font = NSFont.systemFont(ofSize: 11)
-        footer.textColor = .tertiaryLabelColor
-        footer.preferredMaxLayoutWidth = cardWidth
-        stack.addArrangedSubview(footer)
+        if let sv = scrollView, let origin = savedOrigin {
+            sv.documentView?.layoutSubtreeIfNeeded()
+            let maxY = max(0, (sv.documentView?.frame.height ?? 0) - sv.contentView.bounds.height)
+            let clampedY = min(max(0, origin.y), maxY)
+            sv.contentView.scroll(to: NSPoint(x: origin.x, y: clampedY))
+            sv.reflectScrolledClipView(sv.contentView)
+        }
     }
 
     private func makeCardContainer(width: CGFloat) -> (NSBox, NSStackView) {
@@ -7139,7 +8046,29 @@ final class AIMonitorPanelController: NSObject, NSWindowDelegate {
         return stack
     }
 
-    private func makeSessionsBlock(running: [AIRunningSession], lastCompleted: AIRecentCompleted?, width: CGFloat) -> NSView {
+    private func makeDailyTokensBlock(_ usage: AIDailyTokenUsage, width: CGFloat) -> NSView? {
+        guard usage.hasUsage else { return nil }
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 2
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.widthAnchor.constraint(equalToConstant: width).isActive = true
+
+        let header = NSTextField(labelWithString: "今日 Token  \(AIAgentMonitor.formatTokenCount(usage.totalTokens))（\(usage.turns) 轮）")
+        header.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        header.textColor = .labelColor
+        stack.addArrangedSubview(header)
+
+        let detail = NSTextField(wrappingLabelWithString: "入 \(AIAgentMonitor.formatTokenCount(usage.inputTokens)) · 缓 \(AIAgentMonitor.formatTokenCount(usage.cacheReadTokens)) · 出 \(AIAgentMonitor.formatTokenCount(usage.outputTokens))")
+        detail.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        detail.textColor = .secondaryLabelColor
+        detail.preferredMaxLayoutWidth = width
+        stack.addArrangedSubview(detail)
+        return stack
+    }
+
+    private func makeSessionsBlock(running: [AIRunningSession], lastCompleted: AIRecentCompleted?, width: CGFloat) -> NSView? {
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -7148,29 +8077,20 @@ final class AIMonitorPanelController: NSObject, NSWindowDelegate {
         stack.widthAnchor.constraint(equalToConstant: width).isActive = true
 
         if running.isEmpty {
-            let txt: String
-            if let lc = lastCompleted {
-                txt = "会话状态：当前空闲 · 最近完成「\(lc.title)」(\(AIAgentMonitor.formatRelativeAgo(lc.completedAt)))"
-            } else {
-                txt = "会话状态：暂无运行中会话"
+            guard let lc = lastCompleted else {
+                return nil
             }
-            let lbl = NSTextField(wrappingLabelWithString: txt)
+            let lbl = NSTextField(wrappingLabelWithString: "最近完成：\(lc.title) · \(AIAgentMonitor.formatRelativeAgo(lc.completedAt))")
             lbl.font = NSFont.systemFont(ofSize: 11.5)
             lbl.textColor = .secondaryLabelColor
             lbl.preferredMaxLayoutWidth = width
             stack.addArrangedSubview(lbl)
         } else {
-            let hdr = NSTextField(labelWithString: "正在运行的会话（\(running.count)）")
-            hdr.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
-            hdr.textColor = .systemGreen
-            stack.addArrangedSubview(hdr)
-
             for s in running.prefix(4) {
                 var detailParts: [String] = [s.phase]
                 if !s.workspace.isEmpty { detailParts.append(s.workspace) }
-                detailParts.append("已跑 \(AIAgentMonitor.formatElapsed(since: s.startedAt))")
-                detailParts.append("[\(s.sourceTag)]")
-                let line = "🟢 \(s.title)\n    \(detailParts.joined(separator: " · "))"
+                detailParts.append(AIAgentMonitor.formatElapsed(since: s.startedAt))
+                let line = "● \(s.title)\n   \(detailParts.joined(separator: " · "))"
                 let lbl = NSTextField(wrappingLabelWithString: line)
                 lbl.font = NSFont.systemFont(ofSize: 11.5)
                 lbl.textColor = .labelColor
@@ -7187,60 +8107,30 @@ final class AIMonitorPanelController: NSObject, NSWindowDelegate {
 
         let statusText: String
         let statusColor: NSColor
-        if !c.isInstalled {
-            statusText = "⚪️ 未安装"
-            statusColor = .secondaryLabelColor
-        } else if !c.runningSessions.isEmpty {
-            statusText = "🟢 \(c.runningSessions.count) 个运行中"
+        if !c.runningSessions.isEmpty {
+            statusText = "运行中 (\(c.runningSessions.count))"
             statusColor = .systemGreen
         } else {
-            statusText = "⚪️ 空闲"
+            statusText = "空闲"
             statusColor = .secondaryLabelColor
         }
         inner.addArrangedSubview(makeHeaderRow(title: "Codex", statusText: statusText, statusColor: statusColor, width: innerW))
 
-        if !c.isInstalled {
-            let hint = NSTextField(wrappingLabelWithString: "未检测到本机 Codex App、CLI 或 ~/.codex 数据目录。安装 Codex 后无需配置即可自动接入额度与运行会话。")
-            hint.font = NSFont.systemFont(ofSize: 11.5)
-            hint.textColor = .secondaryLabelColor
-            hint.preferredMaxLayoutWidth = innerW
-            inner.addArrangedSubview(hint)
-
-            let btn = NSButton(title: "了解 Codex", target: self, action: #selector(onOpenCodexSite))
-            btn.bezelStyle = .rounded
-            btn.controlSize = .small
-            inner.addArrangedSubview(btn)
-            return box
-        }
-
-        var envBadges: [String] = []
-        if c.hasApp { envBadges.append("App") }
-        if c.cliPath != nil { envBadges.append("CLI") }
-        if c.hasDataDir { envBadges.append("本地日志") }
-        let envLine = NSTextField(wrappingLabelWithString: "依赖检测：✅ 已就绪（\(envBadges.joined(separator: " / ")) · 免配置接入）")
-        envLine.font = NSFont.systemFont(ofSize: 11.5)
-        envLine.textColor = .secondaryLabelColor
-        envLine.preferredMaxLayoutWidth = innerW
-        inner.addArrangedSubview(envLine)
-
         if !c.buckets.isEmpty {
             inner.addArrangedSubview(makeQuotaBlock(buckets: c.buckets, width: innerW))
-            var meta = "快照来自最近一次 Codex 会话（\(AIAgentMonitor.formatRelativeAgo(c.quotaRecordedAt))）"
-            if let cred = c.creditsText { meta += " · \(cred)" }
-            let metaLbl = NSTextField(wrappingLabelWithString: meta)
-            metaLbl.font = NSFont.systemFont(ofSize: 10.5)
-            metaLbl.textColor = .tertiaryLabelColor
-            metaLbl.preferredMaxLayoutWidth = innerW
-            inner.addArrangedSubview(metaLbl)
-        } else {
-            let noQuota = NSTextField(wrappingLabelWithString: "额度信息：暂未发现 rate_limits 记录（发起一次 Codex 对话后自动显示）")
-            noQuota.font = NSFont.systemFont(ofSize: 11.5)
-            noQuota.textColor = .secondaryLabelColor
-            noQuota.preferredMaxLayoutWidth = innerW
-            inner.addArrangedSubview(noQuota)
         }
-
-        inner.addArrangedSubview(makeSessionsBlock(running: c.runningSessions, lastCompleted: c.lastCompleted, width: innerW))
+        if let cred = c.creditsText, !cred.isEmpty {
+            let credLbl = NSTextField(labelWithString: cred)
+            credLbl.font = NSFont.systemFont(ofSize: 11)
+            credLbl.textColor = .secondaryLabelColor
+            inner.addArrangedSubview(credLbl)
+        }
+        if let tokView = makeDailyTokensBlock(c.dailyTokens, width: innerW) {
+            inner.addArrangedSubview(tokView)
+        }
+        if let sessView = makeSessionsBlock(running: c.runningSessions, lastCompleted: c.lastCompleted, width: innerW) {
+            inner.addArrangedSubview(sessView)
+        }
         return box
     }
 
@@ -7250,73 +8140,56 @@ final class AIMonitorPanelController: NSObject, NSWindowDelegate {
 
         let statusText: String
         let statusColor: NSColor
-        if !a.isInstalled {
-            statusText = "⚪️ 未安装"
-            statusColor = .secondaryLabelColor
-        } else if !a.runningSessions.isEmpty {
-            statusText = "🟢 \(a.runningSessions.count) 个运行中"
+        if !a.runningSessions.isEmpty {
+            statusText = "运行中 (\(a.runningSessions.count))"
             statusColor = .systemGreen
         } else {
-            statusText = "⚪️ 空闲"
+            statusText = "空闲"
             statusColor = .secondaryLabelColor
         }
         inner.addArrangedSubview(makeHeaderRow(title: "Antigravity", statusText: statusText, statusColor: statusColor, width: innerW))
 
-        if !a.isInstalled {
-            let hint = NSTextField(wrappingLabelWithString: "未检测到本机 Antigravity App 或 agy CLI。安装后即可自动检测并支持一键接入实时会话与额度查询。")
-            hint.font = NSFont.systemFont(ofSize: 11.5)
-            hint.textColor = .secondaryLabelColor
-            hint.preferredMaxLayoutWidth = innerW
-            inner.addArrangedSubview(hint)
+        if case .ready = a.cliStatus {
+            // Ready: hide dependency row
+        } else {
+            let cliRow = NSStackView()
+            cliRow.orientation = .horizontal
+            cliRow.alignment = .centerY
+            cliRow.spacing = 6
+            cliRow.translatesAutoresizingMaskIntoConstraints = false
+            cliRow.widthAnchor.constraint(equalToConstant: innerW).isActive = true
 
-            let btn = NSButton(title: "了解 Antigravity", target: self, action: #selector(onOpenAgySite))
-            btn.bezelStyle = .rounded
-            btn.controlSize = .small
-            inner.addArrangedSubview(btn)
-            return box
+            let cliLbl = NSTextField(wrappingLabelWithString: "")
+            cliLbl.font = NSFont.systemFont(ofSize: 11.5)
+            cliLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+            switch a.cliStatus {
+            case .ready:
+                break
+            case .notInstalled:
+                cliLbl.stringValue = "agy CLI 未安装"
+                cliLbl.textColor = .systemOrange
+                cliRow.addArrangedSubview(cliLbl)
+                let copyBtn = NSButton(title: "复制安装命令", target: self, action: #selector(onCopyAgyInstall))
+                copyBtn.bezelStyle = .rounded
+                copyBtn.controlSize = .small
+                cliRow.addArrangedSubview(copyBtn)
+            case .notLoggedIn:
+                cliLbl.stringValue = "agy CLI 未登录"
+                cliLbl.textColor = .systemOrange
+                cliRow.addArrangedSubview(cliLbl)
+                let loginBtn = NSButton(title: "复制 agy", target: self, action: #selector(onCopyAgyLogin))
+                loginBtn.bezelStyle = .rounded
+                loginBtn.controlSize = .small
+                cliRow.addArrangedSubview(loginBtn)
+            case .error(_, let msg):
+                cliLbl.stringValue = "agy CLI：\(msg)"
+                cliLbl.textColor = .systemOrange
+                cliRow.addArrangedSubview(cliLbl)
+            }
+            inner.addArrangedSubview(cliRow)
         }
 
-        // Dependency 1: agy CLI (for quota)
-        let cliRow = NSStackView()
-        cliRow.orientation = .horizontal
-        cliRow.alignment = .centerY
-        cliRow.spacing = 6
-        cliRow.translatesAutoresizingMaskIntoConstraints = false
-        cliRow.widthAnchor.constraint(equalToConstant: innerW).isActive = true
-
-        let cliLbl = NSTextField(wrappingLabelWithString: "")
-        cliLbl.font = NSFont.systemFont(ofSize: 11.5)
-        cliLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        switch a.cliStatus {
-        case .ready(_, let ver):
-            cliLbl.stringValue = "额度依赖 (agy CLI)：✅ 已就绪" + (ver.map { " (v\($0))" } ?? "")
-            cliLbl.textColor = .secondaryLabelColor
-            cliRow.addArrangedSubview(cliLbl)
-        case .notInstalled:
-            cliLbl.stringValue = "额度依赖 (agy CLI)：⚠️ 未安装（不影响会话监控）"
-            cliLbl.textColor = .systemOrange
-            cliRow.addArrangedSubview(cliLbl)
-            let copyBtn = NSButton(title: "复制安装命令", target: self, action: #selector(onCopyAgyInstall))
-            copyBtn.bezelStyle = .rounded
-            copyBtn.controlSize = .small
-            cliRow.addArrangedSubview(copyBtn)
-        case .notLoggedIn:
-            cliLbl.stringValue = "额度依赖 (agy CLI)：⚠️ 未登录，请在终端运行 agy 登录"
-            cliLbl.textColor = .systemOrange
-            cliRow.addArrangedSubview(cliLbl)
-            let loginBtn = NSButton(title: "复制 agy", target: self, action: #selector(onCopyAgyLogin))
-            loginBtn.bezelStyle = .rounded
-            loginBtn.controlSize = .small
-            cliRow.addArrangedSubview(loginBtn)
-        case .error(_, let msg):
-            cliLbl.stringValue = "额度依赖 (agy CLI)：⚠️ \(msg)"
-            cliLbl.textColor = .systemOrange
-            cliRow.addArrangedSubview(cliLbl)
-        }
-        inner.addArrangedSubview(cliRow)
-
-        // Dependency 2: Real-time Hook (~/.gemini/config/hooks.json)
         let hookRow = NSStackView()
         hookRow.orientation = .horizontal
         hookRow.alignment = .centerY
@@ -7330,7 +8203,7 @@ final class AIMonitorPanelController: NSObject, NSWindowDelegate {
 
         switch a.hookStatus {
         case .installed:
-            hookLbl.stringValue = "实时会话接入 (Hook)：✅ 已接入（支持 App / IDE / CLI）"
+            hookLbl.stringValue = "实时 Hook：已接入"
             hookLbl.textColor = .secondaryLabelColor
             hookRow.addArrangedSubview(hookLbl)
             let unBtn = NSButton(title: "卸载", target: self, action: #selector(onUninstallAgyHook))
@@ -7338,7 +8211,7 @@ final class AIMonitorPanelController: NSObject, NSWindowDelegate {
             unBtn.controlSize = .small
             hookRow.addArrangedSubview(unBtn)
         case .notInstalled:
-            hookLbl.stringValue = "实时会话接入 (Hook)：⚠️ 未接入（当前使用日志被动检测）"
+            hookLbl.stringValue = "实时 Hook：未接入"
             hookLbl.textColor = .systemOrange
             hookRow.addArrangedSubview(hookLbl)
             let inBtn = NSButton(title: "一键接入", target: self, action: #selector(onInstallAgyHook))
@@ -7346,36 +8219,84 @@ final class AIMonitorPanelController: NSObject, NSWindowDelegate {
             inBtn.controlSize = .small
             hookRow.addArrangedSubview(inBtn)
         case .invalidHooksJson(let err):
-            hookLbl.stringValue = "实时会话接入 (Hook)：⚠️ \(err)"
+            hookLbl.stringValue = "实时 Hook：\(err)"
             hookLbl.textColor = .systemRed
             hookRow.addArrangedSubview(hookLbl)
         }
         inner.addArrangedSubview(hookRow)
 
-        // Quota Bars
         if !a.buckets.isEmpty {
             inner.addArrangedSubview(makeQuotaBlock(buckets: a.buckets, width: innerW))
-            let metaText = a.isRefreshingQuota
-                ? "正在后台刷新额度…（上次更新：\(AIAgentMonitor.formatRelativeAgo(a.quotaUpdatedAt))）"
-                : "额度更新于 \(AIAgentMonitor.formatRelativeAgo(a.quotaUpdatedAt))（每 5 分钟自动刷新）"
-            let meta = NSTextField(labelWithString: metaText)
-            meta.font = NSFont.systemFont(ofSize: 10.5)
-            meta.textColor = .tertiaryLabelColor
-            inner.addArrangedSubview(meta)
         } else if a.isRefreshingQuota {
-            let loading = NSTextField(labelWithString: "额度信息：正在调用 agy usage 查询中…")
+            let loading = NSTextField(labelWithString: "正在查询额度…")
             loading.font = NSFont.systemFont(ofSize: 11.5)
             loading.textColor = .secondaryLabelColor
             inner.addArrangedSubview(loading)
         } else if let err = a.quotaError {
-            let errLbl = NSTextField(wrappingLabelWithString: "额度查询暂不可用：\(err)")
+            let errLbl = NSTextField(wrappingLabelWithString: "额度暂不可用：\(err)")
             errLbl.font = NSFont.systemFont(ofSize: 11.5)
             errLbl.textColor = .systemOrange
             errLbl.preferredMaxLayoutWidth = innerW
             inner.addArrangedSubview(errLbl)
         }
 
-        inner.addArrangedSubview(makeSessionsBlock(running: a.runningSessions, lastCompleted: a.lastCompleted, width: innerW))
+        if let tokView = makeDailyTokensBlock(a.dailyTokens, width: innerW) {
+            inner.addArrangedSubview(tokView)
+        }
+        if let sessView = makeSessionsBlock(running: a.runningSessions, lastCompleted: a.lastCompleted, width: innerW) {
+            inner.addArrangedSubview(sessView)
+        }
+        return box
+    }
+
+    private func makeTraeCard(_ t: TraeSnapshot, width: CGFloat) -> NSView {
+        let (box, inner) = makeCardContainer(width: width)
+        let innerW = width - 28
+
+        let statusText: String
+        let statusColor: NSColor
+        if !t.runningSessions.isEmpty {
+            statusText = "运行中 (\(t.runningSessions.count))"
+            statusColor = .systemGreen
+        } else {
+            statusText = "空闲"
+            statusColor = .secondaryLabelColor
+        }
+        inner.addArrangedSubview(makeHeaderRow(title: "Trae", statusText: statusText, statusColor: statusColor, width: innerW))
+
+        let hookRow = NSStackView()
+        hookRow.orientation = .horizontal
+        hookRow.alignment = .centerY
+        hookRow.spacing = 6
+        let hookLbl = NSTextField(labelWithString: "")
+        hookLbl.font = NSFont.systemFont(ofSize: 11.5)
+        switch t.hookStatus {
+        case .installed:
+            hookLbl.stringValue = "实时 Hook：已接入"
+            hookLbl.textColor = .secondaryLabelColor
+            hookRow.addArrangedSubview(hookLbl)
+            let unBtn = NSButton(title: "卸载", target: self, action: #selector(onUninstallTraeHook))
+            unBtn.bezelStyle = .rounded
+            unBtn.controlSize = .small
+            hookRow.addArrangedSubview(unBtn)
+        case .notInstalled:
+            hookLbl.stringValue = "实时 Hook：未接入"
+            hookLbl.textColor = .systemOrange
+            hookRow.addArrangedSubview(hookLbl)
+            let inBtn = NSButton(title: "一键接入", target: self, action: #selector(onInstallTraeHook))
+            inBtn.bezelStyle = .rounded
+            inBtn.controlSize = .small
+            hookRow.addArrangedSubview(inBtn)
+        case .invalidHooksJson(let err):
+            hookLbl.stringValue = "实时 Hook：\(err)"
+            hookLbl.textColor = .systemRed
+            hookRow.addArrangedSubview(hookLbl)
+        }
+        inner.addArrangedSubview(hookRow)
+
+        if let sessView = makeSessionsBlock(running: t.runningSessions, lastCompleted: t.lastCompleted, width: innerW) {
+            inner.addArrangedSubview(sessView)
+        }
         return box
     }
 
@@ -7402,6 +8323,18 @@ final class AIMonitorPanelController: NSObject, NSWindowDelegate {
         monitor.refreshNow(includeQuota: false)
     }
 
+    @objc private func onInstallTraeHook() {
+        let res = monitor.installTraeHook()
+        onToast(res.ok ? "Trae 实时会话已接入 ✅" : "接入失败：\(res.message)")
+        monitor.refreshNow(includeQuota: false)
+    }
+
+    @objc private func onUninstallTraeHook() {
+        let res = monitor.uninstallTraeHook()
+        onToast(res.ok ? "已卸载 Trae 实时 Hook" : "卸载失败：\(res.message)")
+        monitor.refreshNow(includeQuota: false)
+    }
+
     @objc private func onCopyAgyInstall() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(AIAgentMonitor.agyInstallCommand, forType: .string)
@@ -7425,10 +8358,20 @@ final class AIMonitorPanelController: NSObject, NSWindowDelegate {
             NSWorkspace.shared.open(url)
         }
     }
+
+    @objc private func onOpenTraeSite() {
+        if let url = URL(string: "https://www.trae.ai") {
+            NSWorkspace.shared.open(url)
+        }
+    }
 }
 
 if CommandLine.arguments.contains("--agy-hook") {
     AIAgentMonitor.handleAntigravityHookCLI()
+    exit(0)
+}
+if CommandLine.arguments.contains("--trae-hook") {
+    AIAgentMonitor.handleTraeHookCLI()
     exit(0)
 }
 if CommandLine.arguments.contains("--ai-monitor-dump") {
