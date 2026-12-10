@@ -107,8 +107,42 @@
         "忙完这阵吃块小蛋糕吧！",
         "一直盯着屏幕会累的呀～"
       ]
+    },
+    {
+      "id": "tired",
+      "title": "😴 低电打哈欠",
+      "triggerHint": "电量<20%未充电",
+      "prefix": "tired",
+      "frameCount": 4,
+      "fps": 3.0,
+      "duration": 4.0,
+      "style": "calm",
+      "pingPong": true,
+      "randomWeight": 0,
+      "quotes": [
+        "电量不够啦，先去充电好不好…",
+        "好困呀…电脑也该充电了吧"
+      ]
+    },
+    {
+      "id": "heat",
+      "title": "💦 满头大汗起飞",
+      "triggerHint": "CPU持续飙高",
+      "prefix": "heat",
+      "frameCount": 4,
+      "fps": 5.6,
+      "duration": 3.6,
+      "style": "shock",
+      "pingPong": true,
+      "randomWeight": 0,
+      "quotes": [
+        "电脑要起飞啦",
+        "呜哇好烫，风扇在尖叫！"
+      ]
     }
   ],
+  "lowBatteryActionId": "tired",
+  "highCpuActionId": "heat",
   "quotes": [
     "诶嘿～你也在摸鱼吗？",
     "总觉得肚子有点饿了呀…",
