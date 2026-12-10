@@ -2703,6 +2703,26 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let axTrusted: Bool
     }
 
+    private func isFullscreenAppActive(on screen: NSScreen) -> Bool {
+        let screens = NSScreen.screens
+        let primaryH = screens.first?.frame.height ?? screen.frame.height
+        let cgScreen = CGRect(
+            x: screen.frame.minX,
+            y: primaryH - screen.frame.maxY,
+            width: screen.frame.width,
+            height: screen.frame.height
+        )
+        let snap = FullscreenCheckSnapshot(
+            cgScreen: cgScreen,
+            screenCount: screens.count,
+            isMainScreen: (screen == NSScreen.main),
+            frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+            myPID: ProcessInfo.processInfo.processIdentifier,
+            axTrusted: AXIsProcessTrusted()
+        )
+        return Self.isFullscreenAppActive(snapshot: snap)
+    }
+
     private static func isFullscreenAppActive(snapshot: FullscreenCheckSnapshot) -> Bool {
         let cgScreen = snapshot.cgScreen
         let myPID = snapshot.myPID
@@ -3343,14 +3363,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             showBubble("正在检查更新...", duration: 2.0)
         }
         // Use GitHub web /releases/latest redirect (zero API rate limit on shared corporate IPs!)
-        guard let latestURL = URL(string: "https://github.com/\(githubRepo)/releases/latest") else {
+        let ts = Int(Date().timeIntervalSince1970)
+        guard let latestURL = URL(string: "https://github.com/\(githubRepo)/releases/latest?_ts=\(ts)") else {
             isCheckingUpdate = false
             return
         }
-        var req = URLRequest(url: latestURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
+        let session = URLSession(configuration: .ephemeral)
+        var req = URLRequest(url: latestURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 12)
         req.setValue("PawDesk/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
 
-        URLSession.shared.dataTask(with: req) { [weak self] pageData, response, error in
+        session.dataTask(with: req) { [weak self] pageData, response, error in
             guard let self = self else { return }
             if let error = error {
                 DispatchQueue.main.async {
@@ -3433,7 +3456,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         alert.addButton(withTitle: "打开下载页面")
                     }
                     alert.addButton(withTitle: "稍后再说")
+                    alert.buttons.last?.keyEquivalent = "\u{1b}"
+                    alert.window.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+                    alert.window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+                    NSRunningApplication.current.activate(options: [.activateAllWindows])
                     NSApp.activate(ignoringOtherApps: true)
+                    alert.window.makeKeyAndOrderFront(nil)
                     let resp = alert.runModal()
                     if resp == .alertFirstButtonReturn {
                         if let z = zipURLStr, let dlURL = URL(string: z) {
