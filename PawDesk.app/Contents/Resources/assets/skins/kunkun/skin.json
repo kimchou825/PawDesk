@@ -30,8 +30,36 @@
       "quotes": ["哎哟，球差点跑了！"],
       "style": "once",
       "randomWeight": 0
+    },
+    {
+      "id": "tired",
+      "title": "😴 低电打哈欠",
+      "triggerHint": "电量<20%未充电",
+      "prefix": "tired",
+      "frameCount": 4,
+      "fps": 3.2,
+      "duration": 4.0,
+      "quotes": ["电量告急，先充电再练球！", "练习也得有电，快插上充电器"],
+      "style": "calm",
+      "pingPong": true,
+      "randomWeight": 0
+    },
+    {
+      "id": "heat",
+      "title": "💦 满头大汗起飞",
+      "triggerHint": "CPU持续飙高",
+      "prefix": "heat",
+      "frameCount": 4,
+      "fps": 5.5,
+      "duration": 3.6,
+      "quotes": ["电脑要起飞啦", "风扇狂转，球都快烫手了"],
+      "style": "shock",
+      "pingPong": true,
+      "randomWeight": 0
     }
   ],
+  "lowBatteryActionId": "tired",
+  "highCpuActionId": "heat",
   "shakeActionId": "action1",
   "typingBurstActionId": "action1",
   "careActionId": "action2",

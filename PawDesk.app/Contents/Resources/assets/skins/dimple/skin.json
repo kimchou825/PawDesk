@@ -118,8 +118,42 @@
         "只要活着，总会再见面的",
         "别太勉强自己啊，茂夫"
       ]
+    },
+    {
+      "id": "tired",
+      "title": "😴 低电虚弱打哈欠",
+      "triggerHint": "电量<20%未充电",
+      "prefix": "tired",
+      "frameCount": 4,
+      "fps": 3.0,
+      "duration": 4.2,
+      "style": "calm",
+      "pingPong": true,
+      "randomWeight": 0,
+      "quotes": [
+        "喂，电都没了还硬撑？快充电！",
+        "灵体也要电，赶紧插上充电器"
+      ]
+    },
+    {
+      "id": "heat",
+      "title": "💦 满头大汗起飞",
+      "triggerHint": "CPU持续飙高",
+      "prefix": "heat",
+      "frameCount": 4,
+      "fps": 5.8,
+      "duration": 3.6,
+      "style": "shock",
+      "pingPong": true,
+      "randomWeight": 0,
+      "quotes": [
+        "电脑要起飞啦",
+        "热死本大爷了，风扇别再叫了！"
+      ]
     }
   ],
+  "lowBatteryActionId": "tired",
+  "highCpuActionId": "heat",
   "dragPrefix": "drag",
   "dragQuotes": [
     "幹！！！",

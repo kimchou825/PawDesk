@@ -2,6 +2,8 @@ import Cocoa
 import ApplicationServices
 import ScreenCaptureKit
 import Vision
+import IOKit.ps
+import Darwin
 
 struct SkinEyeConfig: Codable {
     var left: [Double]?      // [cx, cy, maxRX, maxRY] on 256x256 canvas
@@ -135,6 +137,9 @@ struct SkinConfig: Codable {
     var peekQuotes: [String]?         // Screen-edge peek pop-out quotes
     var skits: [[SkinSkitStepConfig]]? // Autonomous multi-step mini skits
     var floatIdle: Bool?
+    // Optional system-status linkage (falls back to id "tired" / "heat" when omitted)
+    var lowBatteryActionId: String?   // Played when battery < 20% and unplugged
+    var highCpuActionId: String?      // Played when CPU stays high / thermal pressure rises
 }
 
 struct SkinEntry {
@@ -832,6 +837,169 @@ class PetWindow: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
+/// Lightweight battery + CPU sampler. All IOKit / host_statistics work stays off the main thread.
+struct SystemStatusSample {
+    var hasBattery: Bool
+    var batteryPercent: Double?   // 0...100 when hasBattery
+    var isPluggedIn: Bool         // AC power or actively charging
+    var cpuPercent: Double        // 0...100 total CPU busy
+    var thermalSerious: Bool      // ProcessInfo.thermalState >= .serious
+}
+
+final class SystemStatusMonitor {
+    /// Poll interval — keep it light so we never contend with the 60fps pet loop.
+    static let pollInterval: TimeInterval = 2.5
+    /// Enter high-CPU after this many consecutive above-threshold samples.
+    static let cpuEnterHits = 3          // ≈ 7.5s sustained
+    /// Leave high-CPU after this many consecutive below-exit samples.
+    static let cpuExitHits = 2           // ≈ 5s
+    static let cpuEnterThreshold = 75.0
+    static let cpuExitThreshold = 55.0
+    static let batteryEnterPercent = 20.0
+    static let batteryExitPercent = 25.0
+
+    private let queue = DispatchQueue(label: "com.pawdesk.sysstatus", qos: .utility)
+    private var timer: DispatchSourceTimer?
+    private var prevCPU: host_cpu_load_info?
+    private var highCpuHitCount = 0
+    private var lowCpuHitCount = 0
+    private(set) var highCpuActive = false
+    private(set) var lowBatteryActive = false
+
+    var onUpdate: ((SystemStatusSample, Bool, Bool) -> Void)?
+    // callback args: sample, lowBatteryActive, highCpuActive
+
+    func start() {
+        queue.async { [weak self] in
+            self?.armTimer()
+            self?.tick()
+        }
+    }
+
+    func stop() {
+        queue.async { [weak self] in
+            self?.timer?.cancel()
+            self?.timer = nil
+        }
+    }
+
+    private func armTimer() {
+        timer?.cancel()
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now() + Self.pollInterval, repeating: Self.pollInterval, leeway: .milliseconds(400))
+        t.setEventHandler { [weak self] in self?.tick() }
+        t.resume()
+        timer = t
+    }
+
+    private func tick() {
+        let sample = Self.readSample(previous: &prevCPU)
+        updateHysteresis(with: sample)
+        let lowBatt = lowBatteryActive
+        let highCPU = highCpuActive
+        DispatchQueue.main.async { [weak self] in
+            self?.onUpdate?(sample, lowBatt, highCPU)
+        }
+    }
+
+    private func updateHysteresis(with sample: SystemStatusSample) {
+        // Battery: silent on desktops with no internal battery.
+        if sample.hasBattery, let pct = sample.batteryPercent {
+            if !sample.isPluggedIn && pct < Self.batteryEnterPercent {
+                lowBatteryActive = true
+            } else if sample.isPluggedIn || pct >= Self.batteryExitPercent {
+                lowBatteryActive = false
+            }
+        } else {
+            lowBatteryActive = false
+        }
+
+        // CPU / thermal
+        let cpuHot = sample.cpuPercent >= Self.cpuEnterThreshold || sample.thermalSerious
+        let cpuCool = sample.cpuPercent < Self.cpuExitThreshold && !sample.thermalSerious
+        if cpuHot {
+            highCpuHitCount = min(Self.cpuEnterHits, highCpuHitCount + 1)
+            lowCpuHitCount = 0
+            if highCpuHitCount >= Self.cpuEnterHits {
+                highCpuActive = true
+            }
+        } else if cpuCool {
+            lowCpuHitCount = min(Self.cpuExitHits, lowCpuHitCount + 1)
+            highCpuHitCount = 0
+            if lowCpuHitCount >= Self.cpuExitHits {
+                highCpuActive = false
+            }
+        } else {
+            // Between enter/exit thresholds: hold current state, decay counters slowly.
+            highCpuHitCount = max(0, highCpuHitCount - 1)
+            lowCpuHitCount = max(0, lowCpuHitCount - 1)
+        }
+    }
+
+    private static func readSample(previous: inout host_cpu_load_info?) -> SystemStatusSample {
+        let (hasBatt, pct, plugged) = readBattery()
+        let cpu = readCPUPercent(previous: &previous)
+        let thermal = ProcessInfo.processInfo.thermalState
+        let serious = (thermal == .serious || thermal == .critical)
+        return SystemStatusSample(
+            hasBattery: hasBatt,
+            batteryPercent: pct,
+            isPluggedIn: plugged,
+            cpuPercent: cpu,
+            thermalSerious: serious
+        )
+    }
+
+    private static func readBattery() -> (Bool, Double?, Bool) {
+        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() else {
+            return (false, nil, false)
+        }
+        guard let list = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef], !list.isEmpty else {
+            return (false, nil, false)
+        }
+        for src in list {
+            guard let desc = IOPSGetPowerSourceDescription(info, src)?.takeUnretainedValue() as? [String: Any] else {
+                continue
+            }
+            let type = desc[kIOPSTypeKey] as? String
+            // Prefer the internal battery; skip UPS / other sources.
+            if let type = type, type != kIOPSInternalBatteryType {
+                continue
+            }
+            let curNum = desc[kIOPSCurrentCapacityKey] as? NSNumber
+            let maxNum = desc[kIOPSMaxCapacityKey] as? NSNumber
+            guard let cur = curNum?.doubleValue else { continue }
+            let maxV = maxNum?.doubleValue ?? 100.0
+            let percent = maxV > 0 ? min(100.0, max(0.0, cur / maxV * 100.0)) : cur
+            let charging = (desc[kIOPSIsChargingKey] as? Bool) ?? false
+            let state = desc[kIOPSPowerSourceStateKey] as? String
+            let onAC = (state == kIOPSACPowerValue)
+            return (true, percent, charging || onAC)
+        }
+        return (false, nil, false)
+    }
+
+    private static func readCPUPercent(previous: inout host_cpu_load_info?) -> Double {
+        var info = host_cpu_load_info()
+        var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) { ptr -> kern_return_t in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
+                host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, intPtr, &count)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return 0 }
+        defer { previous = info }
+        guard let prev = previous else { return 0 }
+        let user = Double(info.cpu_ticks.0 &- prev.cpu_ticks.0)
+        let system = Double(info.cpu_ticks.1 &- prev.cpu_ticks.1)
+        let idle = Double(info.cpu_ticks.2 &- prev.cpu_ticks.2)
+        let nice = Double(info.cpu_ticks.3 &- prev.cpu_ticks.3)
+        let total = user + system + idle + nice
+        guard total > 0 else { return 0 }
+        return min(100.0, max(0.0, (user + system + nice) / total * 100.0))
+    }
+}
+
 class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var window: PetWindow!
     var petView: PetView!
@@ -1012,6 +1180,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var isCheckingUpdate: Bool = false
     let aiMonitor = AIAgentMonitor()
     private var aiMonitorPanelController: AIMonitorPanelController?
+    let systemStatusMonitor = SystemStatusMonitor()
+    private var activeLowBatteryActionId: String? = "tired"
+    private var activeHighCpuActionId: String? = "heat"
+    private var systemLowBatteryActive = false
+    private var systemHighCpuActive = false
+    private var lastBatteryBubbleTime: Date = .distantPast
+    private var lastCpuBubbleTime: Date = .distantPast
+    private var lastSystemStatusActionTime: Date = .distantPast
+    private let systemStatusBubbleCooldown: TimeInterval = 90.0
+    private let systemStatusActionCooldown: TimeInterval = 8.0
 
     var currentVersion: String {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
@@ -1032,6 +1210,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupStatusBar()
         setupKeyboardMonitor()
         setupAIMonitor()
+        setupSystemStatusMonitor()
         startLoop()
         playLaunchGreeting(duration: 3.0)
         // Silent background update check 3 seconds after launch
@@ -1232,6 +1411,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         saveDailyStats()
         aiMonitor.stop()
+        systemStatusMonitor.stop()
     }
 
     private func onUserKeyPress() {
@@ -1505,6 +1685,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         activeCareActionId = cfg?.careActionId
         activeCareIntervalSeconds = max(60, (cfg?.careIntervalMinutes ?? 30.0) * 60.0)
         activeEscapeDoneActionId = cfg?.escapeDoneActionId
+        activeLowBatteryActionId = {
+            let raw = cfg?.lowBatteryActionId?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (raw?.isEmpty == false) ? raw : "tired"
+        }()
+        activeHighCpuActionId = {
+            let raw = cfg?.highCpuActionId?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (raw?.isEmpty == false) ? raw : "heat"
+        }()
         activePetQuotes = cfg?.petQuotes ?? []
         activeStartleQuotes = cfg?.startleQuotes ?? []
         activePeekQuotes = cfg?.peekQuotes ?? []
@@ -1915,6 +2103,130 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.showBubble("⚠️ \(provider.displayName) \(bucket.shortLabel)只剩 \(pct)%", duration: 6.0)
         }
         aiMonitor.start()
+    }
+
+    private func setupSystemStatusMonitor() {
+        systemStatusMonitor.onUpdate = { [weak self] sample, lowBatt, highCPU in
+            self?.handleSystemStatus(sample: sample, lowBatteryActive: lowBatt, highCpuActive: highCPU)
+        }
+        systemStatusMonitor.start()
+    }
+
+    /// React to battery / CPU hysteresis flags. Never blocks the main thread beyond a cheap state check.
+    private func handleSystemStatus(sample: SystemStatusSample, lowBatteryActive: Bool, highCpuActive: Bool) {
+        let wasLowBatt = systemLowBatteryActive
+        let wasHighCPU = systemHighCpuActive
+        systemLowBatteryActive = lowBatteryActive
+        systemHighCpuActive = highCpuActive
+
+        // Recovered: clear sticky status actions and let the idle scheduler resume.
+        if wasLowBatt && !lowBatteryActive && !highCpuActive {
+            clearSystemStatusPresentationIfNeeded()
+        }
+        if wasHighCPU && !highCpuActive && !lowBatteryActive {
+            clearSystemStatusPresentationIfNeeded()
+        }
+
+        guard lowBatteryActive || highCpuActive else { return }
+        guard canPresentSystemStatusReaction() else { return }
+
+        let now = Date()
+        guard now.timeIntervalSince(lastSystemStatusActionTime) >= systemStatusActionCooldown else { return }
+
+        // Battery takes priority when both are active (charge reminder is more urgent).
+        if lowBatteryActive {
+            presentSystemStatusReaction(
+                actionId: activeLowBatteryActionId,
+                bubble: batteryReminderQuote(percent: sample.batteryPercent),
+                bubbleKey: &lastBatteryBubbleTime,
+                now: now
+            )
+            return
+        }
+        if highCpuActive {
+            presentSystemStatusReaction(
+                actionId: activeHighCpuActionId,
+                bubble: "电脑要起飞啦",
+                bubbleKey: &lastCpuBubbleTime,
+                now: now
+            )
+        }
+    }
+
+    private func canPresentSystemStatusReaction() -> Bool {
+        if isDragging || isHiddenForFullscreen || presentedReminder != nil { return false }
+        if typingEndTime != nil || state == .typing { return false }
+        if !skitQueue.isEmpty { return false }
+        if isEscapingText { return false }
+        // Don't interrupt a user-triggered / random special already playing.
+        if actionEndTime != nil {
+            switch state {
+            case .basketball, .dance, .extraAction, .sleep, .peek:
+                return false
+            default:
+                break
+            }
+        }
+        switch state {
+        case .idle, .walk, .sleep, .peek:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func presentSystemStatusReaction(actionId: String?, bubble: String, bubbleKey: inout Date, now: Date) {
+        lastSystemStatusActionTime = now
+        skitQueue.removeAll()
+        wanderTarget = nil
+        peekEndTime = nil
+        isDockedAtEdge = false
+        autoNapWakeTime = nil
+
+        let played = triggerActionById(actionId, showQuote: false)
+        if !played {
+            // Custom skins without tired/heat frames: idle + bubble only (never crash).
+            if state == .sleep || state == .peek || state == .walk {
+                setState(.idle)
+            }
+            scheduleNextIdleSwitch(multiplier: 0.8)
+        }
+
+        if now.timeIntervalSince(bubbleKey) >= systemStatusBubbleCooldown {
+            bubbleKey = now
+            if !bubble.isEmpty {
+                showBubble(bubble, duration: 3.2)
+            }
+        }
+    }
+
+    private func clearSystemStatusPresentationIfNeeded() {
+        // Only auto-clear when we are currently playing a system-status extra action.
+        guard actionEndTime != nil else { return }
+        if case .extraAction(let idx) = state, idx >= 0, idx < extraActions.count {
+            let id = extraActions[idx].id
+            if id == activeLowBatteryActionId || id == activeHighCpuActionId {
+                actionEndTime = nil
+                setState(.idle)
+                scheduleNextIdleSwitch(multiplier: 0.7)
+            }
+        }
+    }
+
+    private func batteryReminderQuote(percent: Double?) -> String {
+        let pctText: String
+        if let p = percent {
+            pctText = "\(Int(p.rounded()))%"
+        } else {
+            pctText = "偏低"
+        }
+        // Prefer a quote from the skin's tired action when available.
+        if let id = activeLowBatteryActionId,
+           let extra = extraActions.first(where: { $0.id == id }),
+           let q = extra.quotes.randomElement(), !q.isEmpty {
+            return q
+        }
+        return "电量 \(pctText)，快充电啦 🔋"
     }
 
     private func populateAIMonitorMenu(_ menu: NSMenu) {
