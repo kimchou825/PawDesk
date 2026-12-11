@@ -1838,6 +1838,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let wsNC = NSWorkspace.shared.notificationCenter
         wsNC.addObserver(self, selector: #selector(onWorkspaceSpaceOrAppChanged), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         wsNC.addObserver(self, selector: #selector(onWorkspaceSpaceOrAppChanged), name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        wsNC.addObserver(self, selector: #selector(onSystemDidWake), name: NSWorkspace.didWakeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(onScreenParametersChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
 
         NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown]) { [weak self] event in
             guard let self = self, event.window == self.window else { return event }
@@ -3175,6 +3177,40 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
             self?.updateFullscreenVisibility(force: true)
         }
+    }
+
+    @objc private func onSystemDidWake() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self = self else { return }
+            if let tap = self.eventTap {
+                CGEvent.tapEnable(tap: tap, enable: true)
+            }
+            self.lastStatsSampleTime = Date()
+            self.clampWindowIntoVisibleScreenIfNeeded()
+            self.updateFullscreenVisibility(force: true)
+            self.systemStatusMonitor.refreshNow()
+        }
+    }
+
+    @objc private func onScreenParametersChanged() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self = self else { return }
+            self.clampWindowIntoVisibleScreenIfNeeded()
+            self.updateFullscreenVisibility(force: true)
+        }
+    }
+
+    private func clampWindowIntoVisibleScreenIfNeeded() {
+        guard let window = self.window, !isDragging else { return }
+        let wf = window.frame
+        let onAnyScreen = NSScreen.screens.contains { $0.frame.intersects(wf) }
+        guard !onAnyScreen else { return }
+        guard let target = NSScreen.main ?? NSScreen.screens.first else { return }
+        let v = target.visibleFrame
+        let clampedX = max(v.minX + 10, min(v.maxX - wf.width - 10, wf.origin.x))
+        let clampedY = max(v.minY + 10, min(v.maxY - wf.height - 10, wf.origin.y))
+        window.setFrameOrigin(NSPoint(x: clampedX, y: clampedY))
+        syncCrossScreenMirror()
     }
 
     private struct FullscreenCheckSnapshot {
@@ -7571,20 +7607,31 @@ final class AIAgentMonitor {
         let timedOut = (sem.wait(timeout: .now() + timeout) == .timedOut)
         if timedOut && proc.isRunning {
             proc.terminate()
-            _ = sem.wait(timeout: .now() + 2.0)
+            if sem.wait(timeout: .now() + 1.5) == .timedOut && proc.isRunning {
+                let pid = proc.processIdentifier
+                if pid > 0 {
+                    kill(pid, SIGKILL)
+                    _ = sem.wait(timeout: .now() + 0.5)
+                }
+            }
         }
         outPipe.fileHandleForReading.readabilityHandler = nil
         errPipe.fileHandleForReading.readabilityHandler = nil
-        let remOut = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let remErr = errPipe.fileHandleForReading.readDataToEndOfFile()
-        lock.lock()
-        outData.append(remOut)
-        errData.append(remErr)
-        lock.unlock()
+        if !proc.isRunning {
+            let remOut = outPipe.fileHandleForReading.readDataToEndOfFile()
+            let remErr = errPipe.fileHandleForReading.readDataToEndOfFile()
+            lock.lock()
+            outData.append(remOut)
+            errData.append(remErr)
+            lock.unlock()
+        }
 
+        lock.lock()
         let stdout = String(data: outData, encoding: .utf8) ?? ""
         let stderr = String(data: errData, encoding: .utf8) ?? ""
-        return (stdout, stderr, proc.terminationStatus, timedOut)
+        lock.unlock()
+        let exitCode: Int32 = proc.isRunning ? -1 : proc.terminationStatus
+        return (stdout, stderr, exitCode, timedOut)
     }
 
     // MARK: - Formatting Helpers
