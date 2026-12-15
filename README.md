@@ -49,9 +49,11 @@ open PawDesk.app
 
 ---
 
-## 专注与喝水提醒
+## 专注、喝水与会议日程提醒
 
 右击桌宠，在「计时提醒」中启动专注或喝水提醒。默认时长分别为 25 和 45 分钟。在「设置时长与循环…」中可分别选择 5 至 120 分钟（每 5 分钟一档），并可勾选 **定期重复**（到点后自动开启下一轮计时）。PawDesk 会记住所选时长与循环设置，两项可以同时运行，也可在同一菜单查看剩余时间或单独取消。
+
+同一菜单内还集成了 **macOS 日历（EventKit）会议倒计时提醒**（默认开会前 3 分钟，可选 1 / 3 / 5 / 10 分钟）：授权访问本机日历后，菜单会实时显示下一场会议倒计时；开会前到点时，桌宠会自动跑到你鼠标附近弹出「还有 3 分钟开会！」气泡，并在当前屏幕顶部弹出不抢焦点的毛玻璃提醒卡片（若日程含会议链接，支持一键「打开会议」）。
 
 到点后，会在**当前鼠标所在屏幕**弹出全屏透明悬浮提醒演出（喝水为全屏涌动水波纹与漂浮气泡，专注为暖金光晕与星点粒子，中央分别播放当前皮肤的高清喝水 / 专注结束动画并配提示音），下方提供「喝好了 / 知道了」与「5 分钟后再提醒」按钮。退出 PawDesk 后计时结束。
 
@@ -143,7 +145,7 @@ open PawDesk.app
 ```bash
 swiftc -O PawDesk.swift \
   -target arm64-apple-macos13.0 \
-  -framework Cocoa -framework ApplicationServices -framework ScreenCaptureKit -framework Vision -framework IOKit \
+  -framework Cocoa -framework ApplicationServices -framework ScreenCaptureKit -framework Vision -framework IOKit -framework EventKit \
   -o PawDesk.app/Contents/MacOS/PawDesk
 codesign --force --deep --sign - PawDesk.app
 open PawDesk.app

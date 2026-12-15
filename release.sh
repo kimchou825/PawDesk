@@ -27,11 +27,11 @@ trap 'rm -rf "$TMP_BUILD"' EXIT
 swiftc -O "$DIR/PawDesk.swift" \
   -target arm64-apple-macos13.0 \
   -o "$TMP_BUILD/PawDesk-arm64" \
-  -framework Cocoa -framework ApplicationServices -framework ScreenCaptureKit -framework Vision -framework IOKit
+  -framework Cocoa -framework ApplicationServices -framework ScreenCaptureKit -framework Vision -framework IOKit -framework EventKit
 swiftc -O "$DIR/PawDesk.swift" \
   -target x86_64-apple-macos13.0 \
   -o "$TMP_BUILD/PawDesk-x86_64" \
-  -framework Cocoa -framework ApplicationServices -framework ScreenCaptureKit -framework Vision -framework IOKit
+  -framework Cocoa -framework ApplicationServices -framework ScreenCaptureKit -framework Vision -framework IOKit -framework EventKit
 lipo -create "$TMP_BUILD/PawDesk-arm64" "$TMP_BUILD/PawDesk-x86_64" -output "$APP/Contents/MacOS/PawDesk"
 
 SIGN_ID="-"

@@ -20,5 +20,9 @@
 	<string>13.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSCalendarsUsageDescription</key>
+	<string>PawDesk 需要读取 macOS 日历日程，以便在开会前提前提醒你。所有日程仅在本机读取，不上传。</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>PawDesk 需要读取 macOS 日历日程，以便在开会前提前提醒你。所有日程仅在本机读取，不上传。</string>
 </dict>
 </plist>

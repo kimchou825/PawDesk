@@ -4,6 +4,7 @@ import ScreenCaptureKit
 import Vision
 import IOKit.ps
 import Darwin
+import EventKit
 
 struct SkinEyeConfig: Codable {
     var left: [Double]?      // [cx, cy, maxRX, maxRY] on 256x256 canvas
@@ -1008,6 +1009,151 @@ final class SystemStatusMonitor {
     }
 }
 
+struct UpcomingMeeting: Equatable {
+    let key: String
+    let title: String
+    let startDate: Date
+    let location: String?
+    let url: URL?
+}
+
+final class CalendarMeetingMonitor {
+    private let store = EKEventStore()
+    private var timer: Timer?
+    private var remindedKeys: Set<String> = []
+    private var isEnabled: Bool = false
+    private(set) var upcomingMeetings: [UpcomingMeeting] = []
+    var leadMinutes: Int = 3
+    var onMeetingDue: ((UpcomingMeeting, Int) -> Void)?
+    var onMeetingsUpdated: (() -> Void)?
+
+    var isAuthorized: Bool {
+        let status = EKEventStore.authorizationStatus(for: .event)
+        if #available(macOS 14.0, *) {
+            return status == .fullAccess
+        } else {
+            return status == .authorized
+        }
+    }
+
+    var isDeniedOrRestricted: Bool {
+        let status = EKEventStore.authorizationStatus(for: .event)
+        return status == .denied || status == .restricted
+    }
+
+    func requestAccess(completion: @escaping (Bool) -> Void) {
+        if isAuthorized {
+            DispatchQueue.main.async { completion(true) }
+            return
+        }
+        if #available(macOS 14.0, *) {
+            store.requestFullAccessToEvents { granted, _ in
+                DispatchQueue.main.async { completion(granted) }
+            }
+        } else {
+            store.requestAccess(to: .event) { granted, _ in
+                DispatchQueue.main.async { completion(granted) }
+            }
+        }
+    }
+
+    func start(enabled: Bool, leadMinutes: Int) {
+        self.isEnabled = enabled
+        self.leadMinutes = max(1, leadMinutes)
+        NotificationCenter.default.removeObserver(self, name: .EKEventStoreChanged, object: store)
+        NotificationCenter.default.addObserver(self, selector: #selector(onStoreChanged), name: .EKEventStoreChanged, object: store)
+        timer?.invalidate()
+        timer = nil
+        guard enabled else {
+            upcomingMeetings = []
+            return
+        }
+        if isAuthorized {
+            refreshNow()
+        }
+        let t = Timer(timeInterval: 20.0, repeats: true) { [weak self] _ in
+            self?.refreshNow()
+        }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    func stop() {
+        isEnabled = false
+        timer?.invalidate()
+        timer = nil
+    }
+
+    @objc private func onStoreChanged() {
+        DispatchQueue.main.async { [weak self] in
+            self?.refreshNow()
+        }
+    }
+
+    func refreshNow() {
+        guard isEnabled, isAuthorized else {
+            upcomingMeetings = []
+            return
+        }
+        let now = Date()
+        let end = now.addingTimeInterval(24 * 3600)
+        let pred = store.predicateForEvents(withStart: now.addingTimeInterval(-60), end: end, calendars: nil)
+        let rawEvents = store.events(matching: pred)
+
+        var list: [UpcomingMeeting] = []
+        for ev in rawEvents {
+            guard !ev.isAllDay, ev.status != .canceled else { continue }
+            guard let startDate = ev.startDate, startDate > now else { continue }
+            if let attendees = ev.attendees,
+               attendees.contains(where: { $0.isCurrentUser && $0.participantStatus == .declined }) {
+                continue
+            }
+            let title = (ev.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayTitle = title.isEmpty ? "日程会议" : title
+            let idPart = ev.eventIdentifier ?? displayTitle
+            let key = "\(idPart)_\(Int(startDate.timeIntervalSince1970))"
+            let loc = ev.location?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let meetingURL = ev.url ?? extractURL(from: ev.notes) ?? extractURL(from: loc)
+            list.append(UpcomingMeeting(
+                key: key,
+                title: displayTitle,
+                startDate: startDate,
+                location: (loc?.isEmpty == false) ? loc : nil,
+                url: meetingURL
+            ))
+        }
+        list.sort { $0.startDate < $1.startDate }
+        upcomingMeetings = list
+        onMeetingsUpdated?()
+
+        // Trigger reminder when a meeting is within leadMinutes (e.g., 3 minutes before start)
+        let leadSec = TimeInterval(leadMinutes * 60)
+        for m in list {
+            let remaining = m.startDate.timeIntervalSince(now)
+            if remaining > 0 && remaining <= leadSec + 15 && !remindedKeys.contains(m.key) {
+                remindedKeys.insert(m.key)
+                let minsLeft = max(1, Int(ceil(remaining / 60.0)))
+                onMeetingDue?(m, minsLeft)
+                break
+            }
+        }
+        // Prune old reminded keys
+        if remindedKeys.count > 200 {
+            let validKeys = Set(list.map { $0.key })
+            remindedKeys = remindedKeys.intersection(validKeys)
+        }
+    }
+
+    private func extractURL(from text: String?) -> URL? {
+        guard let text, !text.isEmpty,
+              let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else {
+            return nil
+        }
+        let range = NSRange(text.startIndex..., in: text)
+        return detector.firstMatch(in: text, options: [], range: range)?.url
+    }
+}
+
 class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var window: PetWindow!
     var petView: PetView!
@@ -1200,6 +1346,22 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let systemStatusBubbleCooldown: TimeInterval = 90.0
     private let systemStatusActionCooldown: TimeInterval = 8.0
 
+    // Calendar (EventKit) meeting countdown reminder
+    private let calendarMonitor = CalendarMeetingMonitor()
+    private var calendarReminderEnabled: Bool = (UserDefaults.standard.object(forKey: "calendarReminderEnabled") as? Bool) ?? true
+    private var calendarLeadMinutes: Int {
+        get {
+            let v = UserDefaults.standard.integer(forKey: "calendarLeadMinutes")
+            return [1, 3, 5, 10].contains(v) ? v : 3
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "calendarLeadMinutes")
+        }
+    }
+    private var meetingBannerPanel: NSPanel?
+    private var meetingBannerURL: URL?
+    private var meetingBannerDismissWork: DispatchWorkItem?
+
     var currentVersion: String {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
             ?? (Bundle.main.infoDictionary?["CFBundleVersion"] as? String)
@@ -1219,6 +1381,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupStatusBar()
         setupKeyboardMonitor()
         setupAIMonitor()
+        setupCalendarMonitor()
         setupSystemStatusMonitor()
         startLoop()
         playLaunchGreeting(duration: 3.0)
@@ -1779,7 +1942,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func setupWindow() {
         let initialScreen = preferredInitialScreen()
-        let screenFrame = initialScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let screenFrame = initialScreen.map { safeVisibleFrame(for: $0) } ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
         let winW = max(petSize, 204)
         let winRect = NSRect(
             x: screenFrame.midX - winW / 2,
@@ -1796,8 +1959,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = false
-        window.level = .statusBar
         window.isFloatingPanel = true
+        window.level = .statusBar // Must be set AFTER isFloatingPanel (which resets level to .floating!)
         window.hidesOnDeactivate = false
         window.ignoresMouseEvents = false
 
@@ -1817,8 +1980,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         mirrorWindow.isOpaque = false
         mirrorWindow.backgroundColor = .clear
         mirrorWindow.hasShadow = false
-        mirrorWindow.level = .statusBar
         mirrorWindow.isFloatingPanel = true
+        mirrorWindow.level = .statusBar // Must be set AFTER isFloatingPanel
         mirrorWindow.ignoresMouseEvents = true
         mirrorWindow.hidesOnDeactivate = false
         mirrorPetView = PetView(frame: NSRect(origin: .zero, size: NSSize(width: 10, height: 10)))
@@ -2514,6 +2677,258 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let settings = menuItem("设置时长与循环…", symbol: "slider.horizontal.3", action: #selector(configureReminderDurations))
         settings.target = self
         menu.addItem(settings)
+
+        // Calendar (EventKit) meeting countdown section
+        menu.addItem(.separator())
+        let calToggle = menuItem("开会前 \(calendarLeadMinutes) 分钟提醒", symbol: "calendar.badge.clock", action: #selector(toggleCalendarReminder))
+        calToggle.target = self
+        calToggle.state = calendarReminderEnabled ? .on : .off
+        menu.addItem(calToggle)
+
+        if calendarReminderEnabled {
+            if calendarMonitor.isAuthorized {
+                let nowDate = Date()
+                if let next = calendarMonitor.upcomingMeetings.first(where: { $0.startDate > nowDate }) {
+                    let tf = DateFormatter()
+                    tf.dateFormat = "HH:mm"
+                    let timeStr = tf.string(from: next.startDate)
+                    let mins = max(1, Int(ceil(next.startDate.timeIntervalSince(nowDate) / 60.0)))
+                    let remainStr = mins >= 60 ? "\(mins / 60) 小时 \(mins % 60) 分" : "\(mins) 分钟"
+                    let shortTitle = next.title.count > 14 ? String(next.title.prefix(13)) + "…" : next.title
+                    let nextItem = menuItem("下场：\(timeStr) \(shortTitle)（\(remainStr)后）", symbol: "clock", action: #selector(refreshCalendarNow))
+                    nextItem.target = self
+                    menu.addItem(nextItem)
+                } else {
+                    let noneItem = menuItem("未来 24 小时暂无待开会议（点此刷新）", symbol: "calendar", action: #selector(refreshCalendarNow))
+                    noneItem.target = self
+                    menu.addItem(noneItem)
+                }
+            } else {
+                let authTitle = calendarMonitor.isDeniedOrRestricted
+                    ? "未获日历权限（点此去系统设置开启）"
+                    : "点击授权访问 macOS 日历"
+                let authItem = menuItem(authTitle, symbol: "exclamationmark.triangle", action: #selector(authorizeCalendarAccess))
+                authItem.target = self
+                menu.addItem(authItem)
+            }
+
+            let leadMenu = NSMenu()
+            for m in [1, 3, 5, 10] {
+                let item = menuItem("提前 \(m) 分钟", symbol: "bell", action: #selector(selectCalendarLeadMinutes(_:)))
+                item.target = self
+                item.tag = m
+                item.state = (m == calendarLeadMinutes) ? .on : .off
+                leadMenu.addItem(item)
+            }
+            let leadRoot = menuItem("会议提前时间（\(calendarLeadMinutes) 分钟）", symbol: "bell.badge")
+            leadRoot.submenu = leadMenu
+            menu.addItem(leadRoot)
+        }
+    }
+
+    private func setupCalendarMonitor() {
+        calendarMonitor.onMeetingDue = { [weak self] meeting, minsLeft in
+            self?.handleUpcomingMeetingDue(meeting: meeting, minutesLeft: minsLeft)
+        }
+        calendarMonitor.start(enabled: calendarReminderEnabled, leadMinutes: calendarLeadMinutes)
+    }
+
+    @objc private func toggleCalendarReminder() {
+        calendarReminderEnabled.toggle()
+        UserDefaults.standard.set(calendarReminderEnabled, forKey: "calendarReminderEnabled")
+        if calendarReminderEnabled {
+            if calendarMonitor.isAuthorized {
+                calendarMonitor.start(enabled: true, leadMinutes: calendarLeadMinutes)
+                showBubble("已开启开会前 \(calendarLeadMinutes) 分钟提醒 📅", duration: 2.2)
+            } else {
+                authorizeCalendarAccess()
+            }
+        } else {
+            calendarMonitor.stop()
+            dismissMeetingBanner()
+            showBubble("已关闭会议日程提醒", duration: 2.0)
+        }
+    }
+
+    @objc private func authorizeCalendarAccess() {
+        if calendarMonitor.isDeniedOrRestricted {
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars") {
+                NSWorkspace.shared.open(url)
+            }
+            showBubble("请在系统设置中允许 PawDesk 访问日历 📅", duration: 3.0)
+            return
+        }
+        calendarMonitor.requestAccess { [weak self] granted in
+            guard let self = self else { return }
+            if granted {
+                self.calendarMonitor.start(enabled: self.calendarReminderEnabled, leadMinutes: self.calendarLeadMinutes)
+                self.showBubble("日历已连接，开会前 \(self.calendarLeadMinutes) 分钟提醒你 📅", duration: 2.8)
+            } else {
+                self.showBubble("未获得日历权限，无法提醒会议", duration: 2.6)
+            }
+        }
+    }
+
+    @objc private func refreshCalendarNow() {
+        calendarMonitor.refreshNow()
+        if let next = calendarMonitor.upcomingMeetings.first {
+            let mins = max(1, Int(ceil(next.startDate.timeIntervalSinceNow / 60.0)))
+            showBubble("下场会议还有 \(mins) 分钟 📅", duration: 2.2)
+        } else {
+            showBubble("未来 24 小时暂无待开会议 ✨", duration: 2.0)
+        }
+    }
+
+    @objc private func selectCalendarLeadMinutes(_ sender: NSMenuItem) {
+        calendarLeadMinutes = sender.tag
+        calendarMonitor.start(enabled: calendarReminderEnabled, leadMinutes: calendarLeadMinutes)
+        showBubble("已改为开会前 \(calendarLeadMinutes) 分钟提醒 📅", duration: 2.0)
+    }
+
+    private func handleUpcomingMeetingDue(meeting: UpcomingMeeting, minutesLeft: Int) {
+        // 1. Run pet over near the user's current cursor so it visibly rushes over to remind you!
+        let mouse = NSEvent.mouseLocation
+        let targetScreen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? window.screen ?? NSScreen.main
+        if let screen = targetScreen {
+            let vf = safeVisibleFrame(for: screen)
+            let winW = window.frame.width
+            let winH = window.frame.height
+            let rawX = mouse.x + (mouse.x > vf.midX ? -winW - 24 : 32)
+            let rawY = mouse.y - winH * 0.45
+            let tx = max(vf.minX + 10, min(vf.maxX - winW - 10, rawX))
+            let ty = max(vf.minY + 10, min(vf.maxY - winH - 10, rawY))
+            if isHiddenForFullscreen {
+                window.orderFrontRegardless()
+            }
+            startWalking(to: NSPoint(x: tx, y: ty), on: screen)
+        }
+        let shortTitle = meeting.title.count > 10 ? String(meeting.title.prefix(9)) + "…" : meeting.title
+        showBubble("📅 还有 \(minutesLeft) 分钟开会！\(shortTitle)", duration: 8.0)
+
+        // 2. Show a sleek non-activating frosted-glass Meeting HUD card at top-center of active screen
+        showMeetingBanner(meeting: meeting, minutesLeft: minutesLeft)
+    }
+
+    private func showMeetingBanner(meeting: UpcomingMeeting, minutesLeft: Int) {
+        dismissMeetingBanner()
+        meetingBannerURL = meeting.url
+
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? window.screen ?? NSScreen.main
+        let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        let hasLink = meeting.url != nil
+        let bannerW: CGFloat = hasLink ? 410 : 356
+        let bannerH: CGFloat = 78
+        let rect = NSRect(
+            x: vf.midX - bannerW / 2,
+            y: vf.maxY - bannerH - 18,
+            width: bannerW,
+            height: bannerH
+        )
+
+        let panel = NSPanel(
+            contentRect: rect,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.isFloatingPanel = true
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 1)
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.hidesOnDeactivate = false
+        panel.sharingType = hideInScreenShare ? .none : .readOnly
+        panel.alphaValue = 0
+
+        let container = NSVisualEffectView(frame: NSRect(origin: .zero, size: rect.size))
+        container.material = .popover
+        container.blendingMode = .behindWindow
+        container.state = .active
+        container.wantsLayer = true
+        container.layer?.cornerRadius = 16
+        container.layer?.masksToBounds = true
+        container.layer?.borderWidth = 1.2
+        container.layer?.borderColor = NSColor.systemBlue.withAlphaComponent(0.45).cgColor
+
+        let avatarView = NSImageView(frame: NSRect(x: 12, y: 15, width: 48, height: 48))
+        avatarView.imageScaling = .scaleProportionallyUpOrDown
+        avatarView.image = idleFrames.first
+        container.addSubview(avatarView)
+
+        let textW = bannerW - (hasLink ? 210 : 146)
+        let titleLabel = NSTextField(labelWithString: "📅 还有 \(minutesLeft) 分钟开会！")
+        titleLabel.font = NSFont.systemFont(ofSize: 14, weight: .bold)
+        titleLabel.textColor = .labelColor
+        titleLabel.frame = NSRect(x: 68, y: 44, width: textW, height: 20)
+        container.addSubview(titleLabel)
+
+        let tf = DateFormatter()
+        tf.dateFormat = "HH:mm"
+        var detail = "\(tf.string(from: meeting.startDate)) · \(meeting.title)"
+        if let loc = meeting.location, !loc.isEmpty {
+            detail += "（\(loc)）"
+        }
+        let subLabel = NSTextField(labelWithString: detail)
+        subLabel.font = NSFont.systemFont(ofSize: 12, weight: .regular)
+        subLabel.textColor = .secondaryLabelColor
+        subLabel.lineBreakMode = .byTruncatingTail
+        subLabel.frame = NSRect(x: 68, y: 18, width: textW, height: 18)
+        container.addSubview(subLabel)
+
+        if hasLink {
+            let joinBtn = NSButton(title: "打开会议", target: self, action: #selector(openMeetingLinkFromBanner))
+            joinBtn.bezelStyle = .rounded
+            joinBtn.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+            joinBtn.frame = NSRect(x: bannerW - 150, y: 24, width: 72, height: 30)
+            container.addSubview(joinBtn)
+        }
+
+        let okBtn = NSButton(title: "知道了", target: self, action: #selector(dismissMeetingBanner))
+        okBtn.bezelStyle = .rounded
+        okBtn.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        okBtn.frame = NSRect(x: bannerW - 74, y: 24, width: 62, height: 30)
+        container.addSubview(okBtn)
+
+        panel.contentView = container
+        panel.orderFrontRegardless()
+        meetingBannerPanel = panel
+
+        NSSound(named: NSSound.Name("Glass"))?.play()
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.22
+            panel.animator().alphaValue = 1.0
+        }
+
+        let work = DispatchWorkItem { [weak self] in
+            self?.dismissMeetingBanner()
+        }
+        meetingBannerDismissWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20.0, execute: work)
+    }
+
+    @objc private func openMeetingLinkFromBanner() {
+        if let url = meetingBannerURL {
+            NSWorkspace.shared.open(url)
+        }
+        dismissMeetingBanner()
+    }
+
+    @objc private func dismissMeetingBanner() {
+        meetingBannerDismissWork?.cancel()
+        meetingBannerDismissWork = nil
+        meetingBannerURL = nil
+        if let panel = meetingBannerPanel {
+            meetingBannerPanel = nil
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.18
+                panel.animator().alphaValue = 0
+            }, completionHandler: {
+                panel.orderOut(nil)
+            })
+        }
     }
 
     @objc private func configureReminderDurations() {
@@ -2599,7 +3014,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
-        panel.level = .statusBar
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 1)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.hidesOnDeactivate = false
         panel.sharingType = hideInScreenShare ? .none : .readOnly
@@ -3137,6 +3552,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         window?.sharingType = sharing
         mirrorWindow?.sharingType = sharing
         reminderBannerPanel?.sharingType = sharing
+        meetingBannerPanel?.sharingType = sharing
         aiMonitorPanelController?.applyScreenSharePrivacy(hideInScreenShare)
     }
 
@@ -3189,6 +3605,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.clampWindowIntoVisibleScreenIfNeeded()
             self.updateFullscreenVisibility(force: true)
             self.systemStatusMonitor.refreshNow()
+            self.calendarMonitor.refreshNow()
         }
     }
 
@@ -3200,13 +3617,35 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// Returns the screen's visibleFrame while also reserving the global bottom Dock height
+    /// across all monitors so the pet never parks in a bottom Dock zone before the Dock jumps over.
+    private func safeVisibleFrame(for screen: NSScreen) -> NSRect {
+        let vf = screen.visibleFrame
+        let globalBottomDock = NSScreen.screens
+            .map { max(0, $0.visibleFrame.minY - $0.frame.minY) }
+            .max() ?? 0
+        let minY = max(vf.minY, screen.frame.minY + globalBottomDock)
+        let delta = max(0, minY - vf.minY)
+        return NSRect(x: vf.minX, y: minY, width: vf.width, height: max(120, vf.height - delta))
+    }
+
     private func clampWindowIntoVisibleScreenIfNeeded() {
         guard let window = self.window, !isDragging else { return }
         let wf = window.frame
         let onAnyScreen = NSScreen.screens.contains { $0.frame.intersects(wf) }
-        guard !onAnyScreen else { return }
+        if onAnyScreen {
+            if let screen = currentPetScreen() {
+                let v = safeVisibleFrame(for: screen)
+                if wf.origin.y < v.minY + 4 {
+                    let clampedX = max(v.minX + 10, min(v.maxX - wf.width - 10, wf.origin.x))
+                    window.setFrameOrigin(NSPoint(x: clampedX, y: v.minY + 10))
+                    syncCrossScreenMirror()
+                }
+            }
+            return
+        }
         guard let target = NSScreen.main ?? NSScreen.screens.first else { return }
-        let v = target.visibleFrame
+        let v = safeVisibleFrame(for: target)
         let clampedX = max(v.minX + 10, min(v.maxX - wf.width - 10, wf.origin.x))
         let clampedY = max(v.minY + 10, min(v.maxY - wf.height - 10, wf.origin.y))
         window.setFrameOrigin(NSPoint(x: clampedX, y: clampedY))
@@ -3976,7 +4415,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                     alert.addButton(withTitle: "稍后再说")
                     alert.buttons.last?.keyEquivalent = "\u{1b}"
-                    alert.window.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+                    alert.window.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 1)
                     alert.window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
                     NSRunningApplication.current.activate(options: [.activateAllWindows])
                     NSApp.activate(ignoringOtherApps: true)
@@ -7152,9 +7591,119 @@ final class AIAgentMonitor {
             }
         }
 
+        // Layer 3: Passive Trae Desktop detection (renderer.log + ai-agent database.db-wal)
+        // Fallback for Trae CN / Trae Desktop sessions where IDE hooks don't fire (e.g. pre-existing windows).
+        if snap.isProcessRunning && runningById.isEmpty {
+            let desktopEditions: [(label: String, dir: String)] = [
+                ("Trae CN", home + "/Library/Application Support/Trae CN"),
+                ("Trae", home + "/Library/Application Support/Trae")
+            ]
+            for edition in desktopEditions where fm.fileExists(atPath: edition.dir) {
+                if let detected = detectTraeDesktopActivity(label: edition.label, appSupportDir: edition.dir, now: now) {
+                    runningById[detected.id] = detected
+                }
+            }
+        }
+
         snap.runningSessions = Array(runningById.values).sorted { $0.updatedAt > $1.updatedAt }
         snap.lastCompleted = latestCompleted
         return snap
+    }
+
+    private func detectTraeDesktopActivity(label: String, appSupportDir: String, now: Date) -> AIRunningSession? {
+        let fm = FileManager.default
+        let walPath = appSupportDir + "/ModularData/ai-agent/database.db-wal"
+        var walMTime: Date? = nil
+        if let attrs = try? fm.attributesOfItem(atPath: walPath),
+           let mtime = attrs[.modificationDate] as? Date {
+            walMTime = mtime
+        }
+        let walAge = walMTime.map { now.timeIntervalSince($0) } ?? .infinity
+
+        // Find the most recently modified renderer.log under logs/<session>/window*/renderer.log
+        let logsRoot = appSupportDir + "/logs"
+        var latestLogPath: String? = nil
+        var latestLogMTime: Date? = nil
+
+        if let sessionDirs = try? fm.contentsOfDirectory(atPath: logsRoot) {
+            // Session directories are named YYYYMMDDTHHMMSS; check the newest 3 by name descending.
+            let candidates = sessionDirs.filter { !$0.hasPrefix(".") }.sorted(by: >).prefix(3)
+            for sessionDir in candidates {
+                let sessionPath = logsRoot + "/" + sessionDir
+                guard let subdirs = try? fm.contentsOfDirectory(atPath: sessionPath) else { continue }
+                for sub in subdirs where sub.hasPrefix("window") {
+                    let logPath = sessionPath + "/" + sub + "/renderer.log"
+                    guard let attrs = try? fm.attributesOfItem(atPath: logPath),
+                          let mtime = attrs[.modificationDate] as? Date else { continue }
+                    if latestLogMTime == nil || mtime > latestLogMTime! {
+                        latestLogMTime = mtime
+                        latestLogPath = logPath
+                    }
+                }
+            }
+        }
+
+        var latestAITime: Date? = nil
+        var phase = "AI 任务运行中…"
+
+        if let logPath = latestLogPath,
+           let logMTime = latestLogMTime,
+           now.timeIntervalSince(logMTime) <= 95.0,
+           let fh = FileHandle(forReadingAtPath: logPath) {
+            defer { try? fh.close() }
+            let tailSize: UInt64 = 24 * 1024
+            let fileSize = fh.seekToEndOfFile()
+            if fileSize > tailSize {
+                fh.seek(toFileOffset: fileSize - tailSize)
+            } else {
+                fh.seek(toFileOffset: 0)
+            }
+            let data = fh.readDataToEndOfFile()
+            if let text = String(data: data, encoding: .utf8) {
+                let lines = text.split(separator: "\n", omittingEmptySubsequences: true)
+                for rawLine in lines.reversed() {
+                    let line = String(rawLine)
+                    let isToolcall = line.contains("toolcall ") || line.contains("toolcall.")
+                    let isChatCore = line.contains("[trae-chat-core]")
+                    let isAIAgent = line.contains("ai-agent") || line.contains("ai_agent") || line.contains("ChatAgent")
+                    guard isToolcall || isChatCore || isAIAgent else { continue }
+
+                    // Parse leading ISO8601 timestamp (first whitespace-separated token)
+                    if let spaceIdx = line.firstIndex(of: " "),
+                       let ts = Self.parseISO8601(String(line[..<spaceIdx])) {
+                        latestAITime = ts
+                    } else {
+                        latestAITime = logMTime
+                    }
+
+                    if line.contains("check_toolhost_command_status") || line.contains("run_command") || line.contains("execute_command") {
+                        phase = "执行命令中…"
+                    } else if isToolcall {
+                        phase = "调用工具中…"
+                    } else {
+                        phase = "思考 / 生成中…"
+                    }
+                    break
+                }
+            }
+        }
+
+        let aiLogAge = latestAITime.map { now.timeIntervalSince($0) } ?? .infinity
+        let isActive = (aiLogAge <= 35.0) || (aiLogAge <= 90.0 && walAge <= 15.0) || (walAge <= 12.0)
+        guard isActive else { return nil }
+
+        let updatedAt = [latestAITime, walMTime].compactMap { $0 }.max() ?? now
+        return AIRunningSession(
+            provider: .trae,
+            id: "trae-desktop:\(label)",
+            title: "\(label) 桌面会话",
+            workspace: "",
+            model: "",
+            phase: phase,
+            sourceTag: "日志",
+            startedAt: updatedAt,
+            updatedAt: updatedAt
+        )
     }
 
     private func loadTraeSessionIndexIfNeeded(path: String) {
