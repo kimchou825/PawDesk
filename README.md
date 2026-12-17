@@ -11,6 +11,7 @@
 | `kunkun` | 坤坤（经典小黑子） | 🏀 | [查看坤坤皮肤说明与台词列表](assets/skins/kunkun/README.md) |
 | `dimple` | 小酒窝（灵能百分百） | 自定义小酒窝图标 | [查看小酒窝皮肤说明与动作彩蛋](assets/skins/dimple/README.md) |
 | `yui` | 平泽唯（轻音少女） | 自定义呆唯图标 | [查看平泽唯皮肤说明与动作彩蛋](assets/skins/yui/README.md) |
+| `dafeiyu` | 大肥鱼 | <img src="assets/skins/dafeiyu/menubar_icon.png" width="22" alt="大肥鱼"> | [查看大肥鱼皮肤说明与动作彩蛋](assets/skins/dafeiyu/README.md) |
 
 > 欢迎通过皮肤包扩展任意新角色（小猫、小狗、二次元角色等），无需修改代码或重新编译。
 
@@ -18,7 +19,7 @@
 
 ## 启动与操作
 
-当前内置 App 适用于 Apple Silicon Mac。
+PawDesk 支持运行 macOS 13.0 或更高版本的 Apple Silicon 和 Intel Mac。
 
 从 [GitHub Releases](https://github.com/kimchou825/PawDesk/releases/latest) 下载压缩包解压后打开 `PawDesk.app`，或克隆仓库运行：
 
@@ -38,7 +39,7 @@ open PawDesk.app
 | 拖动桌宠 | 自由移动到桌面任意位置（支持跨屏拖动） |
 | 右击桌宠 | 打开精简控制菜单（计时提醒与常用开关） |
 | 顶部状态栏图标 | 打开完整菜单，包含 **`🎁 彩蛋动作`** 二级目录（随时手动预览当前皮肤全部彩蛋，含低电量 / 高 CPU 动作） |
-| 计时提醒 | 开启专注或喝水提醒，可设置时长与定期重复、查看剩余时间或取消 |
+| 计时提醒 | 设置专注或喝水提醒的时长与循环，查看下一场会议倒计时，调整会前提醒时间 |
 | 偏好设置 | 二级菜单统一管理：**自动溜达**（90% 溜达 / 10% 按稀有度触发彩蛋）、**智能避让文字**（Apple Vision OCR + 斜字识别，默认开）、**自动跨屏跟随**（双屏无缝镜像过渡）、**投屏共享隐身**（默认开，共享屏幕/录屏时自动对对方隐身）、**全屏时自动隐藏**（默认关，全屏应用上方常驻显示，开启后进全屏自动隐藏） |
 | 今日战绩 | 查看今日敲击总数、最高手速（WPM）、最长连击、活跃/摸鱼时长与摸鱼率；连击超过 100 下时桌宠进入专属「狂暴打字 / 冒火」状态 |
 | AI 助手监控 | 自动检测本机 **Codex**、**Antigravity** 与 **Trae**（Trae CN / 国际版 / `trae-cli` / `traex` / `trae-agent`）安装与依赖状态，实时查看运行中与最近完成会话、Codex / Antigravity **今日 Token 消耗**、各模型额度余额与重置倒计时，支持一键安全接入 Antigravity 与 Trae 实时 Hook 及桌宠完工/低额度提醒（未安装对应工具时静默休眠，零开销） |
@@ -68,7 +69,7 @@ open PawDesk.app
 | 台式机等无内置电池 | 低电量逻辑完全静默 | — |
 | 自定义皮肤缺少 `tired` / `heat` 帧 | 不崩溃：保持/回到 idle，仍可弹气泡 | 可用 `skin.json` 的 `lowBatteryActionId` / `highCpuActionId` 指定动作 id |
 
-内置三套皮肤均已提供 `tired_0..3` / `heat_0..3`，并出现在状态栏 **`🎁 彩蛋动作`** 里便于手动预览。
+内置四套皮肤均已提供 `tired_0..3` / `heat_0..3`，并出现在状态栏 **`🎁 彩蛋动作`** 里便于手动预览。
 
 ## AI 助手额度与运行会话监控（Codex / Antigravity / Trae）
 
@@ -119,34 +120,26 @@ open PawDesk.app
 | 路径 | 用途 |
 | --- | --- |
 | `PawDesk.swift` | 窗口渲染、动画状态机、多皮肤加载、情境彩蛋、计时提醒、跨屏寻路、Vision OCR 文字避让、自动更新 |
-| `assets/skins/` | 内置皮肤包目录（内置 `kunkun`、`dimple`、`yui` 三套皮肤及各自说明文档） |
+| `assets/skins/` | 内置皮肤包目录（`kunkun`、`dimple`、`yui`、`dafeiyu` 四套皮肤及各自说明文档） |
 | `skills/create-pet-skin/SKILL.md` | 给 AI Agent 使用的皮肤包制作与台词审查规范 Skill |
 | `skills/release-notes/SKILL.md` | 给 AI Agent 使用的 GitHub Release 更新公告编写规范 Skill |
 | `build.sh` | 编译、使用本机 `KunKunPet Dev` 证书签名并重启 App |
-| `release.sh` | 自动升级版本号、编译签名、打包 zip 并发布到 GitHub Releases |
+| `release.sh` | 更新版本号、编译签名、打包 ZIP，安装并登录 `gh` 时会自动创建 GitHub Release |
 | `PawDesk.app/` | 可直接运行的 macOS 应用包 |
 
 ---
 
 ## 编译与发版
 
-安装 Xcode Command Line Tools 后，在项目目录中执行：
+安装 Xcode Command Line Tools，确认登录钥匙串中有受信任的 `KunKunPet Dev` 代码签名证书。保持签名身份一致，macOS 才能沿用已授予的权限。
 
 ```bash
 # 本地开发编译签名并重启（使用本机 KunKunPet Dev 证书，重编译不掉权限）
 ./build.sh
 
-# 打包发布新版本（自动改版本号、编译签名、打 zip，装有 gh CLI 时自动发 Release）
-./release.sh 2.2 "更新说明"
+# 发版前先退出桌宠，避免运行中覆盖签名
+pkill -x PawDesk || true
+./release.sh 3.1.0 "更新说明"
 ```
 
-如果没有本机 `KunKunPet Dev` 证书，可用临时签名编译（支持 macOS 13.0+，如需通用架构请直接运行 `./build.sh`）：
-
-```bash
-swiftc -O PawDesk.swift \
-  -target arm64-apple-macos13.0 \
-  -framework Cocoa -framework ApplicationServices -framework ScreenCaptureKit -framework Vision -framework IOKit -framework EventKit \
-  -o PawDesk.app/Contents/MacOS/PawDesk
-codesign --force --deep --sign - PawDesk.app
-open PawDesk.app
-```
+未安装 `gh` 时，提交版本改动并推送 `main` 和对应的版本标签，再到 GitHub Releases 选择该标签，上传 `dist/PawDesk-v<版本号>.zip` 并发布。

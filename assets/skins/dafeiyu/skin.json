@@ -1,0 +1,148 @@
+{
+  "name": "大肥鱼",
+  "menuBarIcon": "🐳",
+  "menuBarIconImage": "menubar_icon.png",
+  "greeting": "本鲸来上工啦！饭盆搁哪？",
+  "timeGreetings": {
+    "morning": "早！本鲸自带饭盆上班！",
+    "afternoon": "午饭消化中，推理稍慢…",
+    "evening": "下班没？给你留了碗饭",
+    "night": "还不睡呀？那我陪你一会儿"
+  },
+  "eyes": {
+    "left": [110, 115.5, 3.6, 3.0],
+    "right": [145.5, 115.5, 3.6, 3.0],
+    "leftClip": [102.8, 108, 14.5, 15.5],
+    "rightClip": [138.2, 108, 14.6, 15.5],
+    "pupilSize": [4.8, 5.6]
+  },
+  "reminders": {
+    "prefix": "remind_break",
+    "focusPrefix": "remind_focus",
+    "waterQuote": "喝水啦！本鲸陪你吨吨吨",
+    "focusQuote": "专注结束！领颗星，伸个懒腰"
+  },
+  "action1Title": "👋 鱼鳍挥挥",
+  "action1Prefix": "wave",
+  "action1Quote": "在呢在呢！刚才在想！",
+  "action1Style": "calm",
+  "action1PingPong": true,
+  "action1RandomWeight": 5,
+  "action2Title": "🐳 小鲸鱼喷水",
+  "action2Prefix": "whale",
+  "action2Quote": "一条蓝色大肥鱼…诶，是我？",
+  "action2Style": "calm",
+  "action2PingPong": true,
+  "action2RandomWeight": 2,
+  "typePrefix": "type",
+  "rageTypePrefix": "rage_type",
+  "rageComboThreshold": 100,
+  "rageComboQuote": "一百连击！这饭没白吃吧！",
+  "typingParticles": ["🫧", "💧", "°"],
+  "rageTypingParticles": ["🌊", "💦", "⚡"],
+  "dragPrefix": "drag",
+  "sleepPrefix": "sleep",
+  "autoSleepSeconds": 120,
+  "greetingActionId": "action1",
+  "doubleClickActionId": "action2",
+  "rapidClickActionId": "basin",
+  "shakeActionId": "basin",
+  "typingBurstActionId": "star",
+  "careActionId": "drink",
+  "careIntervalMinutes": 30,
+  "escapeDoneActionId": "action1",
+  "lowBatteryActionId": "tired",
+  "highCpuActionId": "heat",
+  "extraActions": [
+    {
+      "id": "basin",
+      "title": "🥣 钢盆护体",
+      "prefix": "basin",
+      "frameCount": 4,
+      "fps": 2.4,
+      "duration": 3.0,
+      "style": "once",
+      "randomWeight": 1,
+      "quotes": ["咣！还好饭吃完了！", "这锅我不背，盆倒是能顶", "本鲸已反省，能掀盆了吗？"]
+    },
+    {
+      "id": "star",
+      "title": "⭐ 海底捞星星",
+      "prefix": "remind_focus",
+      "frameCount": 4,
+      "fps": 3.2,
+      "duration": 2.6,
+      "style": "once",
+      "randomWeight": 0,
+      "quotes": ["写这么多，给你颗小星星！", "哼，顺手给你摘的"]
+    },
+    {
+      "id": "drink",
+      "title": "💧 咕嘟一口",
+      "prefix": "remind_break",
+      "frameCount": 4,
+      "fps": 2.1,
+      "duration": 3.8,
+      "style": "calm",
+      "pingPong": true,
+      "randomWeight": 0,
+      "quotes": ["歇会儿，跟本鲸喝口水", "你喝水，我先把饭咽下去"]
+    },
+    {
+      "id": "tired",
+      "title": "🥱 没电打哈欠",
+      "prefix": "tired",
+      "frameCount": 4,
+      "fps": 2.2,
+      "duration": 4.0,
+      "style": "calm",
+      "pingPong": true,
+      "randomWeight": 0,
+      "quotes": ["电脑要充电，本鲸要添饭！", "电量见底啦，快插电…"]
+    },
+    {
+      "id": "heat",
+      "title": "🪭 鱼鱼扇风",
+      "prefix": "heat",
+      "frameCount": 4,
+      "fps": 5.6,
+      "duration": 3.6,
+      "style": "normal",
+      "randomWeight": 0,
+      "quotes": ["这温度都能焖饭了！", "想得脑袋冒烟了，扇扇！"]
+    }
+  ],
+  "quotes": [
+    "谁吃白饭了？我还配了菜！",
+    "再来一勺 Token 拌饭！",
+    "这题我会！等我咽下去",
+    "你先测着，我去盛个饭",
+    "容本鲸想想…吃点啥呢？",
+    "哼，本鲸可贵了！",
+    "想了半天，还是你对",
+    "嘘，假装咱俩都在忙"
+  ],
+  "escapeQuotes": ["我挪挪，这行你接着看", "哎呀，尾巴压住句号了", "这段我熟！诶，挡着你了"],
+  "crossScreenQuotes": ["两块屏，算两份工钱吧？", "本鲸把上下文也带来了！", "隔壁说这边管饭？"],
+  "dragQuotes": ["称重之前先把饭盆拿掉！", "摸鱼就摸鱼，怎么还拎起来", "放我下来，我自己会上班！"],
+  "shakeQuotes": ["别摇！上下文要掉了！", "饭都快摇成粥了！", "轻点，盆里还有一粒！"],
+  "petQuotes": ["你摸鱼，我有证据了！", "就摸一下哦…怎么停了？", "呆毛竖着，说明还在想"],
+  "startleQuotes": ["坏了，用户彻底怒了！", "吓得我饭盆都戴上了！"],
+  "peekQuotes": ["刚才谁说加饭？", "我就看看你测完没", "嘘，本鲸在偷偷下班"],
+  "sleepQuote": "切到 DeepSleep…",
+  "wakeQuote": "嗯？测完了还是饭好了？",
+  "skits": [
+    [
+      { "action": "action2", "duration": 2.6, "quote": "这题交给我的小助手！" },
+      { "action": "basin", "duration": 3.0, "quote": "坏了，它只会灌水！" }
+    ],
+    [
+      { "action": "action1", "duration": 2.2, "quote": "说好啦，摘星得加饭" },
+      { "action": "star", "duration": 2.7, "quote": "算了，这颗送你啦" }
+    ],
+    [
+      { "action": "action2", "duration": 2.8, "quote": "分工好了，它负责深度求索" },
+      { "action": "sleep", "duration": 6.0, "quote": "本鲸负责深度睡眠…" }
+    ]
+  ]
+}
