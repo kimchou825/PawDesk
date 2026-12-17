@@ -1235,8 +1235,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var typingEndTime: Date?
     var typingHand: Int = 0
     var skitQueue: [SkinSkitStepConfig] = []
-    var globalKeyMonitor: Any?
-    var eventTap: CFMachPort?
+    var lastObservedKeyDownCounter: UInt32 = 0
+    var hasInitializedKeyDownCounter: Bool = false
+    var keyPollFrameCounter: Int = 0
     var nextIdleWalkSwitch: Date = Date().addingTimeInterval(Double.random(in: 12...20))
     var bubbleEndTime: Date?
     var lastActivityTime: Date = Date()
@@ -1440,56 +1441,29 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func setupKeyboardMonitor() {
-        let listenOK = CGPreflightListenEventAccess()
-        let axOK = AXIsProcessTrusted()
         let screenOK = CGPreflightScreenCaptureAccess()
-        logDebug("start: listenOK=\(listenOK), axOK=\(axOK), screenOK=\(screenOK)")
+        // Use the read-only system keyDown counter instead of CGEventTap so global typing sync
+        // works out-of-the-box without requiring macOS Input Monitoring / Accessibility permissions
+        // (and therefore never loses keyboard sync after app updates regardless of code signing).
+        lastObservedKeyDownCounter = CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown)
+        hasInitializedKeyDownCounter = true
+        keyPollFrameCounter = 0
+        logDebug("start: permissionless keyDownCounter=\(lastObservedKeyDownCounter), screenOK=\(screenOK)")
+    }
 
-        // Primary: CGEventTap (.listenOnly only needs Input Monitoring; fallback to .defaultTap if Accessibility is granted)
-        let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
-        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
-        let tapCallback: CGEventTapCallBack = { _, type, event, userInfo in
-            if type == .keyDown, let userInfo = userInfo {
-                let delegate = Unmanaged<AppDelegate>.fromOpaque(userInfo).takeUnretainedValue()
-                DispatchQueue.main.async {
-                    delegate.onUserKeyPress()
-                }
-            }
-            return Unmanaged.passUnretained(event)
+    private func pollKeyboardCounter(now: Date) {
+        let current = CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown)
+        guard hasInitializedKeyDownCounter else {
+            lastObservedKeyDownCounter = current
+            hasInitializedKeyDownCounter = true
+            return
         }
-        if let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
-            options: .listenOnly,
-            eventsOfInterest: mask,
-            callback: tapCallback,
-            userInfo: selfPtr
-        ) ?? CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
-            options: .defaultTap,
-            eventsOfInterest: mask,
-            callback: tapCallback,
-            userInfo: selfPtr
-        ) {
-            self.eventTap = tap
-            let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-            CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
-            CGEvent.tapEnable(tap: tap, enable: true)
-            logDebug("CGEventTap created OK")
-        } else {
-            logDebug("CGEventTap returned nil, using NSEvent fallback")
-            self.globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] _ in
-                DispatchQueue.main.async {
-                    self?.onUserKeyPress()
-                }
-            }
-        }
-
-        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            self?.onUserKeyPress()
-            return event
-        }
+        guard current != lastObservedKeyDownCounter else { return }
+        let rawDelta = current &- lastObservedKeyDownCounter
+        lastObservedKeyDownCounter = current
+        // Guard against counter resets (e.g., WindowServer restart / wake jump) while allowing real typing bursts
+        guard rawDelta > 0 && rawDelta <= 64 else { return }
+        onUserKeyPress(count: Int(rawDelta), now: now)
     }
 
     private func triggerSpringImpulse(sx: CGFloat, sy: CGFloat) {
@@ -1586,8 +1560,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         systemStatusMonitor.stop()
     }
 
-    private func onUserKeyPress() {
-        let now = Date()
+    private func onUserKeyPress(count: Int = 1, now: Date = Date()) {
+        let presses = max(1, count)
         let wasSleeping = (state == .sleep)
         let wasPeeking = (state == .peek)
         rolloverDailyStatsIfNeeded(at: now)
@@ -1596,18 +1570,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         autoNapWakeTime = nil
 
         // Daily keystroke count, sliding-window peak WPM (5 chars = 1 word), and combo
-        todayKeyCount += 1
+        todayKeyCount += presses
         wpmKeyTimes = wpmKeyTimes.filter { now.timeIntervalSince($0) <= 10.0 }
-        wpmKeyTimes.append(now)
+        for _ in 0..<presses {
+            wpmKeyTimes.append(now)
+        }
         if wpmKeyTimes.count >= 5, let first = wpmKeyTimes.first {
             let span = max(2.0, now.timeIntervalSince(first))
             let wpm = min(300, Int(round((Double(wpmKeyTimes.count) / 5.0) * (60.0 / span))))
             if wpm > todayPeakWPM { todayPeakWPM = wpm }
         }
+        let prevCombo = currentCombo
         if now.timeIntervalSince(lastKeyPressTime) <= 2.5 {
-            currentCombo += 1
+            currentCombo += presses
         } else {
-            currentCombo = 1
+            currentCombo = presses
         }
         lastKeyPressTime = now
         if currentCombo > todayMaxCombo { todayMaxCombo = currentCombo }
@@ -1628,11 +1605,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let isRage = currentCombo >= activeRageThreshold
         let isWarmup = !isRage && currentCombo >= max(15, activeRageThreshold / 2)
-        if currentCombo == activeRageThreshold {
+        let crossedRageThreshold = (prevCombo < activeRageThreshold && currentCombo >= activeRageThreshold)
+        if crossedRageThreshold {
             showBubble(activeRageQuote, duration: 2.5)
         }
 
-        setState(.typing, springPop: wasSleeping || wasPeeking || currentCombo == activeRageThreshold)
+        setState(.typing, springPop: wasSleeping || wasPeeking || crossedRageThreshold)
         let strumImpulse: CGFloat = isRage ? 0.062 : (isWarmup ? 0.046 : 0.036)
         triggerSpringImpulse(sx: strumImpulse, sy: -strumImpulse)
         typingEndTime = now.addingTimeInterval(isRage ? 1.25 : 0.95)
@@ -1642,7 +1620,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Track typing burst (30+ keystrokes within 8 seconds) for Easter-egg trigger
         if activeTypingBurstActionId != nil {
             recentKeyTimes = recentKeyTimes.filter { now.timeIntervalSince($0) < 8.0 }
-            recentKeyTimes.append(now)
+            for _ in 0..<presses {
+                recentKeyTimes.append(now)
+            }
             if recentKeyTimes.count >= 30 {
                 pendingTypingBurst = true
                 recentKeyTimes.removeAll()
@@ -2216,9 +2196,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.identifier = NSUserInterfaceItemIdentifier("rootMenu")
         menu.delegate = self
 
-        if eventTap == nil {
-            menu.addItem(menuItem("未获键盘权限（点此去「输入监控」授权）", symbol: "exclamationmark.triangle", action: #selector(openInputMonitoringSettings)))
-        }
         menu.addItem(NSMenuItem.separator())
 
         let skinMenu = NSMenu()
@@ -3598,9 +3575,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func onSystemDidWake() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
             guard let self = self else { return }
-            if let tap = self.eventTap {
-                CGEvent.tapEnable(tap: tap, enable: true)
-            }
+            self.lastObservedKeyDownCounter = CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown)
+            self.hasInitializedKeyDownCounter = true
             self.lastStatsSampleTime = Date()
             self.clampWindowIntoVisibleScreenIfNeeded()
             self.updateFullscreenVisibility(force: true)
@@ -3989,13 +3965,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         startWalking(to: target, on: targetScreen)
         if Double.random(in: 0..<1) < 0.5, let q = crossScreenQuotes.randomElement(), !q.isEmpty {
             showBubble(q, duration: 2.0)
-        }
-    }
-
-    @objc func openInputMonitoringSettings() {
-        CGRequestListenEventAccess()
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
-            NSWorkspace.shared.open(url)
         }
     }
 
@@ -4753,6 +4722,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func updateFrame() {
         tick += frameDT
         let now = Date()
+
+        // Permissionless global keyDown polling (~30Hz) — runs even while hidden in fullscreen so daily stats stay accurate
+        keyPollFrameCounter += 1
+        if keyPollFrameCounter >= 2 {
+            keyPollFrameCounter = 0
+            pollKeyboardCounter(now: now)
+        }
 
         // Track active vs slack (摸鱼) seconds & decay typing combo after 2.5s pause
         let curMouse = NSEvent.mouseLocation
