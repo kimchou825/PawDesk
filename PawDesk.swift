@@ -1193,6 +1193,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var hideInFullscreen: Bool = (UserDefaults.standard.object(forKey: "hideInFullscreenEnabled") as? Bool) ?? false
     var isHiddenForFullscreen: Bool = false
     var lastFullscreenCheckTime: Date = .distantPast
+    private var lastVisibilityWatchdogTime: Date = .distantPast
     private let fullscreenCheckQueue = DispatchQueue(label: "com.pawdesk.fullscreen", qos: .utility)
     private var isCheckingFullscreen: Bool = false
     private var lastWindowIgnoresMouse: Bool? = nil
@@ -1942,6 +1943,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         window.isFloatingPanel = true
         window.level = .statusBar // Must be set AFTER isFloatingPanel (which resets level to .floating!)
         window.hidesOnDeactivate = false
+        window.canHide = false
         window.ignoresMouseEvents = false
 
         petView = PetView(frame: NSRect(origin: .zero, size: winRect.size))
@@ -1964,6 +1966,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         mirrorWindow.level = .statusBar // Must be set AFTER isFloatingPanel
         mirrorWindow.ignoresMouseEvents = true
         mirrorWindow.hidesOnDeactivate = false
+        mirrorWindow.canHide = false
         mirrorPetView = PetView(frame: NSRect(origin: .zero, size: NSSize(width: 10, height: 10)))
         mirrorPetView.wantsLayer = true
         mirrorPetView.layer?.backgroundColor = NSColor.clear.cgColor
@@ -1982,6 +1985,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         wsNC.addObserver(self, selector: #selector(onWorkspaceSpaceOrAppChanged), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         wsNC.addObserver(self, selector: #selector(onWorkspaceSpaceOrAppChanged), name: NSWorkspace.didActivateApplicationNotification, object: nil)
         wsNC.addObserver(self, selector: #selector(onSystemDidWake), name: NSWorkspace.didWakeNotification, object: nil)
+        wsNC.addObserver(self, selector: #selector(onSystemDidWake), name: NSWorkspace.screensDidWakeNotification, object: nil)
+        wsNC.addObserver(self, selector: #selector(onSystemDidWake), name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(onScreenParametersChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
 
         NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown]) { [weak self] event in
@@ -2099,6 +2104,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let menu = NSMenu()
         // Easter-egg actions live ONLY in a collapsed submenu in the macOS menu bar (kept out of right-click menu!)
         if includeEasterEggs {
+            menu.addItem(menuItem("召唤桌宠到当前屏幕", symbol: "location.circle", action: #selector(summonToMouseScreen)))
             let eggMenu = NSMenu()
             if !basketballFrames.isEmpty && !activeAction1Title.isEmpty {
                 eggMenu.addItem(withTitle: activeAction1Title, action: #selector(doBasketball), keyEquivalent: "")
@@ -2775,6 +2781,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let tx = max(vf.minX + 10, min(vf.maxX - winW - 10, rawX))
             let ty = max(vf.minY + 10, min(vf.maxY - winH - 10, rawY))
             if isHiddenForFullscreen {
+                isHiddenForFullscreen = false
+                lastFullscreenCheckTime = Date().addingTimeInterval(10.0)
                 window.orderFrontRegardless()
             }
             startWalking(to: NSPoint(x: tx, y: ty), on: screen)
@@ -3242,7 +3250,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func enterDockedEdgePeek(onRight: Bool, on screen: NSScreen, docked: Bool = true, showQuote: Bool = true) {
-        let v = screen.visibleFrame
+        let v = safeVisibleFrame(for: screen)
         let targetX = onRight ? (v.maxX - window.frame.width) : v.minX
         let targetY = max(v.minY + 12, min(v.maxY - window.frame.height - 12, window.frame.origin.y))
         window.setFrameOrigin(NSPoint(x: targetX, y: targetY))
@@ -3274,19 +3282,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let screen = (NSScreen.screens.first(where: { $0.frame.contains(mouseLoc) }) ?? window.screen ?? NSScreen.main) else {
             return false
         }
-        let v = screen.visibleFrame
+        let v = safeVisibleFrame(for: screen)
         let wf = window.frame
         let petMidX = wf.midX
         let distLeft = petMidX - v.minX
         let distRight = v.maxX - petMidX
         let mouseDistLeft = mouseLoc.x - v.minX
         let mouseDistRight = v.maxX - mouseLoc.x
-        let nearEdgeThreshold = max(petSize * 0.85, wf.width * 0.58)
+        let spriteLeftEdge = petMidX - petSize * 0.42
+        let spriteRightEdge = petMidX + petSize * 0.42
 
+        // Require pushing the pet's body right against the screen edge (or tossing firmly into it) to avoid accidental docking
         let nearLeft = !hasAdjacentScreen(onRight: false, from: screen)
-            && (wf.minX <= v.minX + 26 || mouseDistLeft <= 56 || distLeft <= nearEdgeThreshold || (releaseVelX < -3.0 && distLeft <= nearEdgeThreshold + 55))
+            && (spriteLeftEdge <= v.minX + 12 || mouseDistLeft <= 18 || (releaseVelX < -6.0 && spriteLeftEdge <= v.minX + 42))
         let nearRight = !hasAdjacentScreen(onRight: true, from: screen)
-            && (wf.maxX >= v.maxX - 26 || mouseDistRight <= 56 || distRight <= nearEdgeThreshold || (releaseVelX > 3.0 && distRight <= nearEdgeThreshold + 55))
+            && (spriteRightEdge >= v.maxX - 12 || mouseDistRight <= 18 || (releaseVelX > 6.0 && spriteRightEdge >= v.maxX - 42))
 
         if nearLeft && (!nearRight || distLeft <= distRight) {
             enterDockedEdgePeek(onRight: false, on: screen, docked: true, showQuote: true)
@@ -3564,32 +3574,41 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func onWorkspaceSpaceOrAppChanged() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-            self?.updateFullscreenVisibility(force: true)
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
-            self?.updateFullscreenVisibility(force: true)
+        for delay in [0.12, 0.55, 1.15] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self = self else { return }
+                self.updateFullscreenVisibility(force: true)
+                self.ensureWindowVisibleAndOnScreen(forceOrderFront: !self.hideInFullscreen)
+            }
         }
     }
 
     @objc private func onSystemDidWake() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            guard let self = self else { return }
-            self.lastObservedKeyDownCounter = CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown)
-            self.hasInitializedKeyDownCounter = true
-            self.lastStatsSampleTime = Date()
-            self.clampWindowIntoVisibleScreenIfNeeded()
-            self.updateFullscreenVisibility(force: true)
-            self.systemStatusMonitor.refreshNow()
-            self.calendarMonitor.refreshNow()
+        for delay in [0.6, 1.8] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self = self else { return }
+                self.lastObservedKeyDownCounter = CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown)
+                self.hasInitializedKeyDownCounter = true
+                self.lastStatsSampleTime = Date()
+                self.clampWindowIntoVisibleScreenIfNeeded(forceRecover: true)
+                self.updateFullscreenVisibility(force: true)
+                self.ensureWindowVisibleAndOnScreen(forceOrderFront: !self.hideInFullscreen)
+                if delay < 1.0 {
+                    self.systemStatusMonitor.refreshNow()
+                    self.calendarMonitor.refreshNow()
+                }
+            }
         }
     }
 
     @objc private func onScreenParametersChanged() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            guard let self = self else { return }
-            self.clampWindowIntoVisibleScreenIfNeeded()
-            self.updateFullscreenVisibility(force: true)
+        for delay in [0.3, 1.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self = self else { return }
+                self.clampWindowIntoVisibleScreenIfNeeded(forceRecover: true)
+                self.updateFullscreenVisibility(force: true)
+                self.ensureWindowVisibleAndOnScreen(forceOrderFront: !self.hideInFullscreen)
+            }
         }
     }
 
@@ -3605,27 +3624,157 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return NSRect(x: vf.minX, y: minY, width: vf.width, height: max(120, vf.height - delta))
     }
 
-    private func clampWindowIntoVisibleScreenIfNeeded() {
+    /// Approximate screen-space rectangle of the visible pet sprite (excluding transparent window padding).
+    private func visiblePetBodyRect(for wf: NSRect) -> NSRect {
+        let bodyW = petSize * 0.72
+        let bodyH = petSize * 0.80
+        let shiftX: CGFloat = (state == .peek) ? smoothPeekShift : 0
+        return NSRect(
+            x: wf.midX + shiftX - bodyW / 2.0,
+            y: wf.minY + 6.0,
+            width: bodyW,
+            height: bodyH
+        )
+    }
+
+    private func totalVisibleRatioOnScreens(for rect: NSRect) -> CGFloat {
+        let area = rect.width * rect.height
+        guard area > 1.0 else { return 0 }
+        var visibleArea: CGFloat = 0
+        for s in NSScreen.screens {
+            let inter = s.frame.intersection(rect)
+            if !inter.isNull && inter.width > 0 && inter.height > 0 {
+                visibleArea += inter.width * inter.height
+            }
+        }
+        return min(1.0, visibleArea / area)
+    }
+
+    private func clampOrigin(_ origin: NSPoint, winSize: NSSize, inside v: NSRect) -> NSPoint {
+        let minX = v.minX + 6
+        let maxX = max(minX, v.maxX - winSize.width - 6)
+        let minY = v.minY + 6
+        let maxY = max(minY, v.maxY - winSize.height - 6)
+        let cx = origin.x.isFinite ? max(minX, min(maxX, origin.x)) : v.midX - winSize.width / 2
+        let cy = origin.y.isFinite ? max(minY, min(maxY, origin.y)) : v.minY + 12
+        return NSPoint(x: cx, y: cy)
+    }
+
+    private func clampWindowIntoVisibleScreenIfNeeded(forceRecover: Bool = false) {
         guard let window = self.window, !isDragging else { return }
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return }
+
         let wf = window.frame
-        let onAnyScreen = NSScreen.screens.contains { $0.frame.intersects(wf) }
-        if onAnyScreen {
+        let coordsValid = wf.origin.x.isFinite && wf.origin.y.isFinite && wf.width.isFinite && wf.height.isFinite
+        let bodyRect = coordsValid ? visiblePetBodyRect(for: wf) : .zero
+        let visibleRatio = coordsValid ? totalVisibleRatioOnScreens(for: bodyRect) : 0
+
+        // If docked/peeking at an edge that now has an adjacent screen (e.g. external monitor plugged in), release peek
+        if state == .peek || isDockedAtEdge {
+            if let scr = currentPetScreen(), !coordsValid || visibleRatio < 0.28 || (forceRecover && hasAdjacentScreen(onRight: peekOnRightEdge, from: scr)) {
+                isDockedAtEdge = false
+                peekEndTime = nil
+                smoothPeekShift = 0
+                if state == .peek { setState(.idle, springPop: false) }
+            }
+        }
+
+        let minAllowedRatio: CGFloat = (state == .peek) ? 0.28 : 0.55
+        if coordsValid && visibleRatio >= minAllowedRatio {
+            // Even when visible, ensure pet is not buried under the bottom Dock or top menu bar
             if let screen = currentPetScreen() {
                 let v = safeVisibleFrame(for: screen)
-                if wf.origin.y < v.minY + 4 {
-                    let clampedX = max(v.minX + 10, min(v.maxX - wf.width - 10, wf.origin.x))
-                    window.setFrameOrigin(NSPoint(x: clampedX, y: v.minY + 10))
+                let spriteTop = wf.minY + 6 + petSize * 0.85
+                if wf.origin.y < v.minY + 4 || spriteTop > v.maxY + 8 {
+                    let clampedY = max(v.minY + 10, min(v.maxY - wf.height - 6, wf.origin.y))
+                    let clampedX = (state == .peek)
+                        ? (peekOnRightEdge ? (v.maxX - wf.width) : v.minX)
+                        : max(v.minX + 10, min(v.maxX - wf.width - 10, wf.origin.x))
+                    window.setFrameOrigin(NSPoint(x: clampedX, y: clampedY))
                     syncCrossScreenMirror()
                 }
             }
             return
         }
-        guard let target = NSScreen.main ?? NSScreen.screens.first else { return }
+
+        // Pet is substantially off-screen or in an invalid coordinate void — recover cleanly onto an active screen
+        let target = currentPetScreen() ?? NSScreen.main ?? screens.first!
         let v = safeVisibleFrame(for: target)
-        let clampedX = max(v.minX + 10, min(v.maxX - wf.width - 10, wf.origin.x))
-        let clampedY = max(v.minY + 10, min(v.maxY - wf.height - 10, wf.origin.y))
-        window.setFrameOrigin(NSPoint(x: clampedX, y: clampedY))
+        let recovered = coordsValid
+            ? clampOrigin(wf.origin, winSize: wf.size, inside: v)
+            : NSPoint(x: v.midX - wf.width / 2, y: v.minY + 14)
+
+        isDockedAtEdge = false
+        peekEndTime = nil
+        smoothPeekShift = 0
+        glideVelX = 0
+        glideVelY = 0
+        wasTossedByUser = false
+        if state == .peek { setState(.idle, springPop: false) }
+
+        // Clear any walk/escape targets that point outside all available displays
+        if let tgt = escapeTarget, !screens.contains(where: { $0.frame.contains(NSPoint(x: tgt.x + wf.width / 2, y: tgt.y + wf.height / 2)) }) {
+            isEscapingText = false
+            escapeTarget = nil
+            walkWaypoints.removeAll()
+            if state == .walk { setState(.idle, springPop: false) }
+        }
+        if let tgt = wanderTarget, !screens.contains(where: { $0.frame.contains(NSPoint(x: tgt.x + wf.width / 2, y: tgt.y + wf.height / 2)) }) {
+            wanderTarget = nil
+            if state == .walk { setState(.idle, springPop: false) }
+        }
+
+        window.setFrameOrigin(recovered)
+        lastPetRenderFingerprint = nil
+        petView.needsDisplay = true
         syncCrossScreenMirror()
+        logDebug("watchdog: recovered off-screen pet to (\(Int(recovered.x)), \(Int(recovered.y))) (ratio=\(String(format: "%.2f", visibleRatio)))")
+    }
+
+    private func ensureWindowVisibleAndOnScreen(forceOrderFront: Bool = false) {
+        guard let window = self.window, !isDragging, !isHiddenForFullscreen else { return }
+
+        if NSApp.isHidden {
+            NSApp.unhideWithoutActivation()
+        }
+        let expectedBehavior: NSWindow.CollectionBehavior = hideInFullscreen
+            ? [.canJoinAllSpaces, .ignoresCycle]
+            : [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        if window.collectionBehavior != expectedBehavior {
+            window.collectionBehavior = expectedBehavior
+            mirrorWindow?.collectionBehavior = expectedBehavior
+        }
+        if window.canHide {
+            window.canHide = false
+            mirrorWindow?.canHide = false
+        }
+
+        let needsVisibilityRepair = forceOrderFront
+            || !window.isVisible
+            || !window.isOnActiveSpace
+            || window.alphaValue < 0.99
+            || window.level != .statusBar
+
+        if needsVisibilityRepair {
+            if window.alphaValue < 0.99 { window.alphaValue = 1.0 }
+            if window.level != .statusBar { window.level = .statusBar }
+            if petView.currentImage == nil {
+                petView.currentImage = idleEyesImg ?? idleFrames.first
+            }
+            window.orderFrontRegardless()
+            if !window.isOnActiveSpace {
+                window.orderOut(nil)
+                window.orderFrontRegardless()
+            }
+            lastPetRenderFingerprint = nil
+            petView.needsDisplay = true
+            if !forceOrderFront {
+                logDebug("watchdog: restored window visibility (visible=\(window.isVisible), onActiveSpace=\(window.isOnActiveSpace))")
+            }
+        }
+
+        clampWindowIntoVisibleScreenIfNeeded(forceRecover: false)
     }
 
     private struct FullscreenCheckSnapshot {
@@ -3732,9 +3881,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let pid = w[kCGWindowOwnerPID as String] as? pid_t ?? 0
             if pid == myPID { continue }
             let alpha = w[kCGWindowAlpha as String] as? Double ?? 0
-            guard alpha > 0.01 else { continue }
+            guard alpha >= 0.5 else { continue }
             let layer = w[kCGWindowLayer as String] as? Int ?? -1
-            guard layer == 0 || layer >= 26 else { continue }
+            guard layer == 0 || (layer >= 26 && alpha >= 0.95) else { continue }
             let owner = w[kCGWindowOwnerName as String] as? String ?? ""
             if owner == "Window Server" || owner == "MenuBarAgent" { continue }
             guard let bDict = w[kCGWindowBounds as String] as? NSDictionary,
@@ -3743,9 +3892,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // Geometry fast-reject BEFORE expensive NSRunningApplication lookup
             let coversFullFrame = b.width >= cgScreen.width - 4 && b.height >= cgScreen.height - 4
                 && abs(b.minX - cgScreen.minX) <= 4 && abs(b.minY - cgScreen.minY) <= 4
-            let coversNotchSpace = !hasVisibleMenuBar && b.width >= cgScreen.width - 4
+            let coversNotchSpace = !hasVisibleMenuBar
+                && (snapshot.frontmostPID == nil || pid == snapshot.frontmostPID)
+                && b.width >= cgScreen.width - 4
+                && b.height >= cgScreen.height - 44
                 && abs(b.minX - cgScreen.minX) <= 4
-                && b.minY <= cgScreen.minY + 56
+                && b.minY <= cgScreen.minY + 44
                 && b.maxY >= cgScreen.maxY - 4
             guard coversFullFrame || coversNotchSpace else { continue }
 
@@ -3845,6 +3997,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.mouseOtherScreenSince = nil
                     self.window.orderFrontRegardless()
                     self.lastPetRenderFingerprint = nil
+                    self.clampWindowIntoVisibleScreenIfNeeded(forceRecover: false)
                     self.syncCrossScreenMirror()
                 }
             }
@@ -3903,14 +4056,23 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func startWalking(to target: NSPoint, on targetScreen: NSScreen?) {
-        let curScreen = window.screen ?? NSScreen.main
-        var points: [NSPoint] = []
+        let curScreen = currentPetScreen()
+        let winSize = window.frame.size
+        let safeTarget: NSPoint
+        if let tgt = targetScreen {
+            safeTarget = clampOrigin(target, winSize: winSize, inside: safeVisibleFrame(for: tgt))
+        } else if let cur = curScreen {
+            safeTarget = clampOrigin(target, winSize: winSize, inside: safeVisibleFrame(for: cur))
+        } else {
+            safeTarget = target
+        }
 
+        var points: [NSPoint] = []
         if let cur = curScreen, let tgt = targetScreen, cur != tgt {
             let cf = cur.frame
             let tf = tgt.frame
-            let winW = window.frame.width
-            let winH = window.frame.height
+            let winW = winSize.width
+            let winH = winSize.height
 
             // Check horizontal adjacency (side-by-side monitors)
             let overlapMinY = max(cur.visibleFrame.minY, tgt.visibleFrame.minY)
@@ -3942,15 +4104,23 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let tgtEdgeY = goingUp ? tf.minY : (tf.maxY - winH)
                 points.append(NSPoint(x: portalX, y: curEdgeY))
                 points.append(NSPoint(x: portalX, y: tgtEdgeY))
+            } else {
+                // Non-adjacent / diagonally offset monitors: hop directly onto target screen's safe edge so pet never walks through dead void
+                let tv = safeVisibleFrame(for: tgt)
+                let entryX = (tf.midX >= cf.midX) ? (tv.minX + 10) : (tv.maxX - winW - 10)
+                let entryY = max(tv.minY + 10, min(tv.maxY - winH - 10, safeTarget.y))
+                window.setFrameOrigin(NSPoint(x: entryX, y: entryY))
+                syncCrossScreenMirror()
             }
         }
-        points.append(target)
+        points.append(safeTarget)
 
         walkWaypoints = Array(points.dropFirst())
         escapeTarget = points.first
         isEscapingText = true
         wanderTarget = nil
         peekEndTime = nil
+        isDockedAtEdge = false
         skitQueue.removeAll()
         setState(.walk)
         actionEndTime = nil
@@ -3959,13 +4129,44 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func summonToMouseScreen() {
         let mouse = NSEvent.mouseLocation
-        let targetScreen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main
-        guard let vFrame = targetScreen?.visibleFrame else { return }
-        let target = NSPoint(x: vFrame.midX - window.frame.width / 2, y: vFrame.minY + 12)
-        startWalking(to: target, on: targetScreen)
-        if Double.random(in: 0..<1) < 0.5, let q = crossScreenQuotes.randomElement(), !q.isEmpty {
-            showBubble(q, duration: 2.0)
-        }
+        guard let targetScreen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main ?? NSScreen.screens.first else { return }
+        let vFrame = safeVisibleFrame(for: targetScreen)
+        let winSize = window.frame.size
+        let desired = NSPoint(
+            x: mouse.x - winSize.width / 2,
+            y: min(mouse.y - winSize.height * 0.4, vFrame.maxY - winSize.height - 16)
+        )
+        let target = clampOrigin(desired, winSize: winSize, inside: vFrame)
+
+        isHiddenForFullscreen = false
+        lastFullscreenCheckTime = Date().addingTimeInterval(6.0)
+        isDockedAtEdge = false
+        isEscapingText = false
+        escapeTarget = nil
+        walkWaypoints.removeAll()
+        wanderTarget = nil
+        peekEndTime = nil
+        skitQueue.removeAll()
+        actionEndTime = nil
+        autoNapWakeTime = nil
+        glideVelX = 0
+        glideVelY = 0
+        wasTossedByUser = false
+        smoothPeekShift = 0
+        petView.horizontalShift = 0
+
+        if NSApp.isHidden { NSApp.unhideWithoutActivation() }
+        window.alphaValue = 1.0
+        window.level = .statusBar
+        window.setFrameOrigin(target)
+        setState(.idle, springPop: true)
+        petView.currentImage = idleEyesImg ?? idleFrames.first
+        petView.faceLeft = false
+        window.orderFrontRegardless()
+        lastPetRenderFingerprint = nil
+        petView.needsDisplay = true
+        syncCrossScreenMirror()
+        showBubble("我回来啦！🐾", duration: 2.2)
     }
 
     @objc func toggleAutoWalk() {
@@ -3995,17 +4196,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         frame.size = NSSize(width: max(petSize, 204), height: petSize + 44)
         window.setFrame(frame, display: true)
         petView.frame = NSRect(origin: .zero, size: frame.size)
+        clampWindowIntoVisibleScreenIfNeeded(forceRecover: false)
     }
 
     @objc func resetPosition() {
-        wanderTarget = nil
-        peekEndTime = nil
-        glideVelX = 0
-        glideVelY = 0
-        smoothPeekShift = 0
-        if state == .peek { setState(.idle) }
-        let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
-        window.setFrameOrigin(NSPoint(x: screenFrame.midX - petSize / 2, y: screenFrame.minY + 10))
+        summonToMouseScreen()
     }
 
     @objc func quitApp() {
@@ -4762,6 +4957,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             checkCrossScreenRecoveryWhileHidden(now: now)
             return
         }
+        if !isDragging && now.timeIntervalSince(lastVisibilityWatchdogTime) >= 1.5 {
+            lastVisibilityWatchdogTime = now
+            ensureWindowVisibleAndOnScreen(forceOrderFront: false)
+        }
 
         // 1. Smooth speech bubble fade-in / fade-out
         if let end = bubbleEndTime {
@@ -5190,16 +5389,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 petView.trackEyes = (idleEyesImg != nil)
             }
             petView.faceLeft = false
-            // Tuck body & legs cleanly behind screen edge, leaning cute head into the screen!
-            let edgeOffset = (window.frame.width - petSize) / 2.0 + petSize * 0.42
+            // Tuck body gently behind screen edge while keeping enough of the head/body clearly visible
+            let edgeOffset = (window.frame.width - petSize) / 2.0 + petSize * 0.28
             targetPeekShift = peekOnRightEdge ? edgeOffset : -edgeOffset
             let peekBreath = CGFloat(sin(tick * 2.1))
-            targetTilt = (peekOnRightEdge ? 24.0 : -24.0) + peekBreath * 1.6
+            targetTilt = (peekOnRightEdge ? 20.0 : -20.0) + peekBreath * 1.6
             targetBob = activeFloatIdle ? (peekBreath * 2.4) : ((peekBreath + 1.0) * 0.8)
         case .walk:
             let walkFPS = activeFloatIdle ? 5.0 : 6.4
             let idx = frameIndex(count: walkFrames.count, fps: walkFPS, pingPong: false)
-            petView.currentImage = walkFrames.isEmpty ? nil : walkFrames[idx]
+            petView.currentImage = walkFrames.isEmpty ? (idleEyesImg ?? idleFrames.first) : walkFrames[idx]
             targetBob = activeFloatIdle
                 ? CGFloat(sin(tick * 4.2) * 3.0)
                 : CGFloat(abs(sin(tick * walkFPS * .pi / 2.0)) * 2.9)
@@ -5411,6 +5610,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         petView.tiltAngle = smoothTilt
         petView.shakeOffsetX = smoothShakeX
         petView.horizontalShift = smoothPeekShift
+        if petView.currentImage == nil {
+            petView.currentImage = idleEyesImg ?? idleFrames.first
+        }
 
         // Adaptive visual redraw cadence + dirty fingerprint check (60fps when active, 20-30fps when calm)
         visualFrameCounter += 1
