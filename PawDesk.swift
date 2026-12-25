@@ -159,27 +159,149 @@ enum PetState: Equatable {
     case sleep
     case peek
     case typing
+
+    var checksTextUnderPet: Bool {
+        self == .idle || self == .typing || self == .peek
+    }
 }
 
 enum ActivityLevel: String, CaseIterable {
+    case still = "still"
     case quiet = "quiet"
     case normal = "normal"
     case lively = "lively"
 
     var title: String {
         switch self {
+        case .still: return "原地静默"
         case .quiet: return "安静陪伴"
         case .normal: return "正常活泼"
         case .lively: return "戏精整活"
         }
     }
 
-    var idleWaitRange: ClosedRange<Double> {
+    var isCalm: Bool { self == .still || self == .quiet }
+
+    var idleWaitRange: ClosedRange<Double>? {
         switch self {
-        case .quiet: return 30.0...55.0
-        case .normal: return 7.0...14.0
-        case .lively: return 4.0...8.5
+        case .still: return nil
+        case .quiet: return 90...180
+        case .normal: return 30...60
+        case .lively: return 8...15
         }
+    }
+
+    var menuTitle: String {
+        guard let range = idleWaitRange else { return "\(title) · 仅眨眼" }
+        let interval = "\(Int(range.lowerBound))–\(Int(range.upperBound)) 秒"
+        return "\(title) · 每 \(interval)\(self == .quiet ? "走几步" : "活动一次")"
+    }
+
+    var idleMotion: CGFloat {
+        switch self {
+        case .still: return 0
+        case .quiet: return 0.2
+        case .normal: return 0.6
+        case .lively: return 1
+        }
+    }
+
+    var wanderDistance: (horizontal: ClosedRange<CGFloat>, vertical: CGFloat) {
+        switch self {
+        case .still: return (0...0, 0)
+        case .quiet: return (36...80, 16)
+        case .normal: return (100...210, 75)
+        case .lively: return (180...380, 165)
+        }
+    }
+
+    enum IdleAction { case wander, peek, skit, special }
+
+    func idleAction(roll: Double) -> IdleAction? {
+        switch self {
+        case .still: return nil
+        case .quiet: return .wander
+        case .normal:
+            if roll < 0.70 { return .wander }
+            if roll < 0.78 { return .peek }
+            return .special
+        case .lively:
+            if roll < 0.40 { return .wander }
+            if roll < 0.55 { return .peek }
+            if roll < 0.80 { return .skit }
+            return .special
+        }
+    }
+}
+
+struct PetTextLayout {
+    let window: CGRect
+    let size: CGFloat
+    let peekRight: Bool?
+
+    // The tilted head is clipped at the edge of the panel, far from its center.
+    var body: CGRect {
+        if let right = peekRight {
+            let width = size * 0.72
+            return CGRect(x: right ? window.maxX - width : window.minX,
+                          y: window.minY + 6, width: width, height: size)
+        }
+        return CGRect(x: window.midX - size * 0.42, y: window.minY + 6,
+                      width: size * 0.84, height: size * 0.88)
+    }
+
+    func overlap(_ text: [CGRect], at origin: CGPoint) -> CGFloat {
+        let bounds = body.offsetBy(dx: origin.x - window.minX, dy: origin.y - window.minY)
+        var area: CGFloat = 0
+        for rect in text where bounds.intersects(rect) {
+            let intersection = bounds.intersection(rect)
+            area += intersection.width * intersection.height
+        }
+        return area
+    }
+
+    func nearestClearOrigin(in visible: CGRect, avoiding text: [CGRect]) -> CGPoint? {
+        let local = body.offsetBy(dx: -window.minX, dy: -window.minY)
+        let low = visible.minY + (peekRight == nil ? 10 : 12)
+        let high = visible.maxY - window.height - (peekRight == nil ? 0 : 12)
+        let rows = text.sorted { $0.minY < $1.minY }
+
+        // The closest clear column is either here or flush with a text boundary.
+        var columns: Set<CGFloat> = [window.minX]
+        if peekRight == nil {
+            columns.insert(visible.minX)
+            columns.insert(visible.maxX - window.width)
+            for line in rows {
+                columns.insert(floor(line.minX - local.maxX))
+                columns.insert(ceil(line.maxX - local.minX))
+            }
+        }
+
+        var best: CGPoint?
+        var nearest: CGFloat = peekRight == nil ? 750 : .infinity
+        let ordered = columns.sorted { abs($0 - window.minX) < abs($1 - window.minX) }
+        for x in ordered {
+            if abs(x - window.minX) > nearest { break }
+            guard x >= visible.minX, x + window.width <= visible.maxX else { continue }
+            var bottom = low
+            func considerGap(upTo top: CGFloat) {
+                guard bottom <= top else { return }
+                let y = min(top, max(bottom, window.minY))
+                let distance = hypot(x - window.minX, y - window.minY)
+                if distance <= nearest {
+                    nearest = distance
+                    best = CGPoint(x: x, y: y)
+                }
+            }
+            // Scan the gaps between lines crossing this column, including above the last line.
+            for line in rows where x + local.maxX > line.minX && x + local.minX < line.maxX {
+                considerGap(upTo: min(high, floor(line.minY - local.maxY)))
+                bottom = max(bottom, ceil(line.maxY - local.minY))
+                if bottom > high { break }
+            }
+            considerGap(upTo: high)
+        }
+        return best
     }
 }
 
@@ -1185,10 +1307,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     var state: PetState = .idle
     var stateStartTick: Double = 0
-    var autoWalk: Bool = true
+    var autoWalk: Bool = (UserDefaults.standard.object(forKey: "autoWalk") as? Bool) ?? true
     var avoidText: Bool = (UserDefaults.standard.object(forKey: "avoidTextEnabled") as? Bool) ?? true
     var screenCaptureFailed: Bool = false
-    var followMouseScreen: Bool = true
+    var followMouseScreen: Bool = (UserDefaults.standard.object(forKey: "followMouseScreen") as? Bool) ?? true
     var hideInScreenShare: Bool = (UserDefaults.standard.object(forKey: "hideInScreenShareEnabled") as? Bool) ?? true
     var hideInFullscreen: Bool = (UserDefaults.standard.object(forKey: "hideInFullscreenEnabled") as? Bool) ?? false
     var isHiddenForFullscreen: Bool = false
@@ -1203,8 +1325,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var mouseOtherScreenSince: Date? = nil
     var lastTextCheckTime: Date = .distantPast
     var isCheckingText: Bool = false
-    var isEscapingText: Bool = false
-    var escapeTarget: NSPoint? = nil
+    // AppKit snaps window origins to pixels. Keep fractional progress between animation ticks.
+    private var textWalkPosition: NSPoint?
+    private var isEscapingText: Bool { textWalkPosition != nil }
+    private let walkStep: CGFloat = 1.4
+    var walkTarget: NSPoint? = nil
     var walkWaypoints: [NSPoint] = []
     var wanderTarget: NSPoint? = nil
     var wanderStartDist: CGFloat = 1.0
@@ -1239,7 +1364,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var lastObservedKeyDownCounter: UInt32 = 0
     var hasInitializedKeyDownCounter: Bool = false
     var keyPollFrameCounter: Int = 0
-    var nextIdleWalkSwitch: Date = Date().addingTimeInterval(Double.random(in: 12...20))
+    var nextIdleWalkSwitch: Date = .distantFuture
+    var lastTypingFrameTime: Date = .distantPast
     var bubbleEndTime: Date?
     var lastActivityTime: Date = Date()
     var recentClickTimes: [Date] = []
@@ -1483,17 +1609,34 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return Int(max(0, t) * fps) % count
     }
 
-    private func scheduleNextIdleSwitch(multiplier: Double = 1.0) {
-        let range = activityLevel.idleWaitRange
-        nextIdleWalkSwitch = Date().addingTimeInterval(Double.random(in: range) * multiplier)
+    private func scheduleNextIdleSwitch() {
+        guard autoWalk, let range = activityLevel.idleWaitRange else {
+            nextIdleWalkSwitch = .distantFuture
+            return
+        }
+        nextIdleWalkSwitch = Date().addingTimeInterval(Double.random(in: range))
     }
 
     private func setState(_ newState: PetState, springPop: Bool = true) {
         if state != newState {
             let prev = state
+            if prev == .walk || prev == .peek {
+                textWalkPosition = nil
+                walkTarget = nil
+                walkWaypoints.removeAll()
+                if prev == .walk { wanderTarget = nil }
+            }
+            if prev == .peek {
+                isDockedAtEdge = false
+                peekEndTime = nil
+            }
+            if !newState.checksTextUnderPet || prev == .peek || newState == .peek {
+                petView?.alphaValue = 1
+            }
             state = newState
             stateStartTick = tick
-            if springPop && prev != .typing && newState != .typing {
+            if newState == .peek { lastTextCheckTime = .distantPast }
+            if springPop && !activityLevel.isCalm && prev != .typing && newState != .typing {
                 triggerSpringImpulse(sx: -0.07, sy: 0.09)
             }
         }
@@ -1564,7 +1707,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func onUserKeyPress(count: Int = 1, now: Date = Date()) {
         let presses = max(1, count)
         let wasSleeping = (state == .sleep)
-        let wasPeeking = (state == .peek)
         rolloverDailyStatsIfNeeded(at: now)
         lastActivityTime = now
         lastHumanActivityTime = now
@@ -1590,10 +1732,20 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lastKeyPressTime = now
         if currentCombo > todayMaxCombo { todayMaxCombo = currentCombo }
 
-        // If user intentionally tucked the pet into the screen edge, keep her quietly peeking out of the way
-        if isDockedAtEdge && state == .peek {
+        // Always count keys, even when typing animations are suppressed.
+        guard activityLevel != .still, !isDockedAtEdge else { return }
+        if isEscapingText {
+            if state == .walk {
+                let rage = !activityLevel.isCalm && currentCombo >= activeRageThreshold
+                typingEndTime = now.addingTimeInterval(rage ? 1.25 : 0.95)
+            }
             return
         }
+        if activityLevel == .quiet, state == .typing, now.timeIntervalSince(lastTypingFrameTime) < 0.30 {
+            typingEndTime = now.addingTimeInterval(0.95)
+            return
+        }
+        lastTypingFrameTime = now
 
         skitQueue.removeAll()
         wanderTarget = nil
@@ -1604,6 +1756,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !rageTypeFrames.isEmpty {
             rageFrameIndex = (rageFrameIndex + 1) % rageTypeFrames.count
         }
+        setState(.typing, springPop: false)
+        actionEndTime = nil
+        typingEndTime = now.addingTimeInterval(0.95)
+        guard !activityLevel.isCalm else { return }
+
         let isRage = currentCombo >= activeRageThreshold
         let isWarmup = !isRage && currentCombo >= max(15, activeRageThreshold / 2)
         let crossedRageThreshold = (prevCombo < activeRageThreshold && currentCombo >= activeRageThreshold)
@@ -1611,11 +1768,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             showBubble(activeRageQuote, duration: 2.5)
         }
 
-        setState(.typing, springPop: wasSleeping || wasPeeking || crossedRageThreshold)
         let strumImpulse: CGFloat = isRage ? 0.062 : (isWarmup ? 0.046 : 0.036)
         triggerSpringImpulse(sx: strumImpulse, sy: -strumImpulse)
-        typingEndTime = now.addingTimeInterval(isRage ? 1.25 : 0.95)
-        actionEndTime = nil
+        if isRage { typingEndTime = now.addingTimeInterval(1.25) }
         spawnTypingParticleIfNeeded(isRage: isRage, isWarmup: isWarmup)
 
         // Track typing burst (30+ keystrokes within 8 seconds) for Easter-egg trigger
@@ -1871,6 +2026,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         isDockedAtEdge = false
         autoNapWakeTime = nil
         pendingTypingBurst = false
+        scheduleNextIdleSwitch()
 
         // If currently playing a special action that the new skin doesn't have, reset to idle
         switch state {
@@ -1993,6 +2149,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self = self, event.window == self.window else { return event }
             switch event.type {
             case .leftMouseDown:
+                if self.isEscapingText { self.cancelTextAvoidance() }
                 self.lastActivityTime = Date()
                 self.lastHumanActivityTime = Date()
                 self.autoNapWakeTime = nil
@@ -2142,13 +2299,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(reminderItem)
 
         let prefsMenu = NSMenu()
-        let walkItem = menuItem(autoWalk ? "自动溜达" : "自动溜达（原地待机）", symbol: "figure.walk", action: #selector(toggleAutoWalk))
-        walkItem.state = autoWalk ? .on : .off
+        let paused = activityLevel == .still
+        let walkItem = menuItem(paused ? "自动溜达（静默暂停）" : "自动溜达", symbol: "figure.walk", action: paused ? nil : #selector(toggleAutoWalk))
+        walkItem.state = autoWalk && !paused ? .on : .off
         prefsMenu.addItem(walkItem)
 
         let levelMenu = NSMenu()
         for level in ActivityLevel.allCases {
-            let item = NSMenuItem(title: level.title, action: #selector(selectActivityLevel(_:)), keyEquivalent: "")
+            let item = NSMenuItem(title: level.menuTitle, action: #selector(selectActivityLevel(_:)), keyEquivalent: "")
             item.representedObject = level.rawValue
             item.state = (level == activityLevel) ? .on : .off
             levelMenu.addItem(item)
@@ -2157,12 +2315,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         levelItem.submenu = levelMenu
         prefsMenu.addItem(levelItem)
 
-        let avoidItem = menuItem("智能避让文字", symbol: "eye", action: #selector(toggleAvoidText))
+        let needsCapture = avoidText && !CGPreflightScreenCaptureAccess()
+        let avoidItem = menuItem(needsCapture ? "智能避让文字（需录屏权限）" : "智能避让文字", symbol: "eye", action: #selector(toggleAvoidText))
         avoidItem.state = avoidText ? .on : .off
         prefsMenu.addItem(avoidItem)
 
-        let followItem = menuItem("自动跨屏跟随", symbol: "display", action: #selector(toggleFollowMouseScreen))
-        followItem.state = followMouseScreen ? .on : .off
+        let followItem = menuItem(paused ? "自动跨屏跟随（静默暂停）" : "自动跨屏跟随", symbol: "display", action: paused ? nil : #selector(toggleFollowMouseScreen))
+        followItem.state = followMouseScreen && !paused ? .on : .off
         prefsMenu.addItem(followItem)
 
         let shareItem = menuItem("投屏共享隐身", symbol: "rectangle.on.rectangle.slash", action: #selector(toggleHideInScreenShare))
@@ -2255,20 +2414,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self = self else { return }
             self.aiMonitorPanelController?.update(snapshot: snapshot)
         }
-        aiMonitor.onSessionCompleted = { [weak self] provider, title in
+        aiMonitor.onSessionsCompleted = { [weak self] sessions in
             guard let self = self, self.aiMonitor.alertsEnabled else { return }
             if self.state == .sleep {
                 self.setState(.idle)
                 self.scheduleNextIdleSwitch()
             }
-            let shortTitle = title.count > 12 ? String(title.prefix(12)) + "…" : title
-            let msg: String
-            if shortTitle.isEmpty {
-                msg = "\(provider.displayName) 任务跑完啦 ✅"
-            } else {
-                msg = "\(provider.displayName)「\(shortTitle)」完工 ✅"
-            }
-            self.showBubble(msg, duration: 5.5)
+            self.showBubble(AIAgentMonitor.completionMessage(sessions), duration: 5.5)
         }
         aiMonitor.onLowQuotaWarning = { [weak self] provider, bucket in
             guard let self = self, self.aiMonitor.alertsEnabled else { return }
@@ -2331,7 +2483,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if isDragging || isHiddenForFullscreen || presentedReminder != nil { return false }
         if typingEndTime != nil || state == .typing { return false }
         if !skitQueue.isEmpty { return false }
-        if isEscapingText { return false }
+        if walkTarget != nil { return false }
         // Don't interrupt a user-triggered / random special already playing.
         if actionEndTime != nil {
             switch state {
@@ -2351,6 +2503,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func presentSystemStatusReaction(actionId: String?, bubble: String, bubbleKey: inout Date, now: Date) {
         lastSystemStatusActionTime = now
+        if now.timeIntervalSince(bubbleKey) >= systemStatusBubbleCooldown && !bubble.isEmpty {
+            bubbleKey = now
+            showBubble(bubble, duration: 3.2)
+        }
+        guard !activityLevel.isCalm, !isDockedAtEdge else { return }
         skitQueue.removeAll()
         wanderTarget = nil
         peekEndTime = nil
@@ -2363,14 +2520,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if state == .sleep || state == .peek || state == .walk {
                 setState(.idle)
             }
-            scheduleNextIdleSwitch(multiplier: 0.8)
-        }
-
-        if now.timeIntervalSince(bubbleKey) >= systemStatusBubbleCooldown {
-            bubbleKey = now
-            if !bubble.isEmpty {
-                showBubble(bubble, duration: 3.2)
-            }
+            scheduleNextIdleSwitch()
         }
     }
 
@@ -2382,7 +2532,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if id == activeLowBatteryActionId || id == activeHighCpuActionId {
                 actionEndTime = nil
                 setState(.idle)
-                scheduleNextIdleSwitch(multiplier: 0.7)
+                scheduleNextIdleSwitch()
             }
         }
     }
@@ -2772,7 +2922,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // 1. Run pet over near the user's current cursor so it visibly rushes over to remind you!
         let mouse = NSEvent.mouseLocation
         let targetScreen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? window.screen ?? NSScreen.main
-        if let screen = targetScreen {
+        if let screen = targetScreen, !activityLevel.isCalm, !isDockedAtEdge {
             let vf = safeVisibleFrame(for: screen)
             let winW = window.frame.width
             let winH = window.frame.height
@@ -3175,11 +3325,42 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func selectActivityLevel(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let lvl = ActivityLevel(rawValue: raw) else { return }
+        guard lvl != activityLevel else { return }
         activityLevel = lvl
         UserDefaults.standard.set(raw, forKey: "activityLevel")
+        petView.alphaValue = 1
+        lastTextCheckTime = .distantPast
+        mouseOtherScreenSince = nil
+        lastCareTriggerTime = Date()
+        if lvl.isCalm {
+            skitQueue.removeAll()
+            recentKeyTimes.removeAll()
+            pendingTypingBurst = false
+            typingEndTime = nil
+            actionEndTime = nil
+            autoNapWakeTime = nil
+            petView.particles.removeAll()
+            petView.rageComboCount = 0
+            springScaleX = 1
+            springScaleY = 1
+            springVelX = 0
+            springVelY = 0
+            smoothBob = 0
+            smoothShakeX = 0
+            glideVelX = 0
+            glideVelY = 0
+            wasTossedByUser = false
+            wanderTarget = nil
+            if !isDockedAtEdge {
+                smoothTilt = 0
+                smoothPeekShift = 0
+                peekEndTime = nil
+                setState(.idle, springPop: false)
+            }
+        }
         statusItem.menu = buildMenu(includeEasterEggs: true)
-        scheduleNextIdleSwitch(multiplier: 0.6)
-        showBubble("已切换为：\(lvl.title)", duration: 2.0)
+        scheduleNextIdleSwitch()
+        showBubble("已切换为\(lvl.title)", duration: 1.6)
     }
 
     @objc func doRandomSkit() {
@@ -3258,16 +3439,19 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         isDockedAtEdge = docked
         peekEndTime = docked ? nil : Date().addingTimeInterval(Double.random(in: 10.0...16.0))
         wanderTarget = nil
-        isEscapingText = false
-        escapeTarget = nil
+        textWalkPosition = nil
+        walkTarget = nil
         glideVelX = 0
         glideVelY = 0
         wasTossedByUser = false
         skitQueue.removeAll()
+        actionEndTime = nil
+        typingEndTime = nil
+        pendingTypingBurst = false
         autoNapWakeTime = nil
         setState(.peek, springPop: false)
-        triggerSpringImpulse(sx: -0.09, sy: 0.10)
-        if showQuote {
+        if !activityLevel.isCalm { triggerSpringImpulse(sx: -0.09, sy: 0.10) }
+        if showQuote && !activityLevel.isCalm {
             if let pq = activePeekQuotes.randomElement(), !pq.isEmpty {
                 showBubble(pq, duration: 2.6)
             } else {
@@ -3311,7 +3495,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func startEdgePeek() {
         guard let screen = (window.screen ?? NSScreen.main) else { return }
-        let v = screen.visibleFrame
+        let v = safeVisibleFrame(for: screen)
         let cur = window.frame.origin
         let canRight = !hasAdjacentScreen(onRight: true, from: screen)
         let canLeft = !hasAdjacentScreen(onRight: false, from: screen)
@@ -3329,20 +3513,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func startSmoothWander() {
-        guard !walkFrames.isEmpty, let screen = (window.screen ?? NSScreen.main) else { return }
-        let v = screen.visibleFrame
+        guard activityLevel != .still, !walkFrames.isEmpty, let screen = (window.screen ?? NSScreen.main) else { return }
+        let v = safeVisibleFrame(for: screen)
         let cur = window.frame.origin
-        var dx = CGFloat.random(in: 140...380) * (Bool.random() ? 1.0 : -1.0)
+        let distance = activityLevel.wanderDistance
+        var dx = CGFloat.random(in: distance.horizontal) * (Bool.random() ? 1.0 : -1.0)
         var targetX = cur.x + dx
         if targetX < v.minX + 16 || targetX > v.maxX - window.frame.width - 16 {
             dx = -dx
             targetX = max(v.minX + 16, min(v.maxX - window.frame.width - 16, cur.x + dx))
         }
         // Allow lively 2D desktop strolling (utilizing side, back, and front walk cycles!)
-        let maxY = activeFloatIdle
+        let maxY = activeFloatIdle && !activityLevel.isCalm
             ? (v.minY + min(340, v.height * 0.55))
             : (v.maxY - window.frame.height - 48)
-        let dy = CGFloat.random(in: -150...165)
+        let dy = CGFloat.random(in: -distance.vertical...distance.vertical)
         let targetY = max(v.minY + 14, min(max(v.minY + 14, maxY), cur.y + dy))
         direction = targetX >= cur.x ? 1.0 : -1.0
         wanderTarget = NSPoint(x: targetX, y: targetY)
@@ -3427,6 +3612,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func playLaunchGreeting(duration: TimeInterval) {
+        guard !activityLevel.isCalm else { return }
         let greet = resolvedGreeting()
         _ = triggerActionById(activeGreetingActionId, showQuote: greet.isEmpty)
         if !greet.isEmpty {
@@ -3458,6 +3644,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         UserDefaults.standard.set(avoidText, forKey: "avoidTextEnabled")
         if avoidText {
             screenCaptureFailed = false
+            lastTextCheckTime = .distantPast
+        } else {
+            cancelTextAvoidance()
+            petView.alphaValue = 1
         }
         if avoidText && !CGPreflightScreenCaptureAccess() {
             CGRequestScreenCaptureAccess()
@@ -3530,6 +3720,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func toggleFollowMouseScreen() {
         followMouseScreen.toggle()
+        UserDefaults.standard.set(followMouseScreen, forKey: "followMouseScreen")
+        mouseOtherScreenSince = nil
         statusItem.menu = buildMenu(includeEasterEggs: true)
         showBubble(followMouseScreen ? "已开启自动跨屏跟随 🖥️" : "已关闭自动跨屏跟随", duration: 2.0)
     }
@@ -3714,9 +3906,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if state == .peek { setState(.idle, springPop: false) }
 
         // Clear any walk/escape targets that point outside all available displays
-        if let tgt = escapeTarget, !screens.contains(where: { $0.frame.contains(NSPoint(x: tgt.x + wf.width / 2, y: tgt.y + wf.height / 2)) }) {
-            isEscapingText = false
-            escapeTarget = nil
+        if let tgt = walkTarget, !screens.contains(where: { $0.frame.contains(NSPoint(x: tgt.x + wf.width / 2, y: tgt.y + wf.height / 2)) }) {
+            textWalkPosition = nil
+            walkTarget = nil
             walkWaypoints.removeAll()
             if state == .walk { setState(.idle, springPop: false) }
         }
@@ -4005,7 +4197,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func checkCrossScreenRecoveryWhileHidden(now: Date) {
-        guard window != nil, !isDragging, hideInFullscreen, followMouseScreen, NSScreen.screens.count > 1 else {
+        guard window != nil, !isDragging, !isDockedAtEdge, activityLevel != .still,
+              hideInFullscreen, followMouseScreen, NSScreen.screens.count > 1 else {
             mouseOtherScreenSince = nil
             return
         }
@@ -4023,8 +4216,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     return
                 }
                 mouseOtherScreenSince = nil
-                isEscapingText = false
-                escapeTarget = nil
+                textWalkPosition = nil
+                walkTarget = nil
                 walkWaypoints.removeAll()
                 wanderTarget = nil
                 isDockedAtEdge = false
@@ -4042,11 +4235,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 isHiddenForFullscreen = false
                 lastFullscreenCheckTime = now
                 setState(.idle, springPop: true)
-                petView.currentImage = idleEyesImg ?? idleFrames.first
+                petView.currentImage = idleFrames.first
+                petView.trackEyes = false
                 petView.faceLeft = false
                 window.orderFrontRegardless()
                 syncCrossScreenMirror()
-                if let q = crossScreenQuotes.randomElement(), !q.isEmpty {
+                if !activityLevel.isCalm, let q = crossScreenQuotes.randomElement(), !q.isEmpty {
                     showBubble(q, duration: 2.0)
                 }
             }
@@ -4115,14 +4309,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         points.append(safeTarget)
 
+        setState(.walk)
         walkWaypoints = Array(points.dropFirst())
-        escapeTarget = points.first
-        isEscapingText = true
+        walkTarget = points.first
+        textWalkPosition = nil
         wanderTarget = nil
         peekEndTime = nil
         isDockedAtEdge = false
         skitQueue.removeAll()
-        setState(.walk)
         actionEndTime = nil
         nextIdleWalkSwitch = Date().addingTimeInterval(25.0)
     }
@@ -4141,8 +4335,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         isHiddenForFullscreen = false
         lastFullscreenCheckTime = Date().addingTimeInterval(6.0)
         isDockedAtEdge = false
-        isEscapingText = false
-        escapeTarget = nil
+        textWalkPosition = nil
+        walkTarget = nil
         walkWaypoints.removeAll()
         wanderTarget = nil
         peekEndTime = nil
@@ -4157,6 +4351,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         if NSApp.isHidden { NSApp.unhideWithoutActivation() }
         window.alphaValue = 1.0
+        petView.alphaValue = 1
+        lastTextCheckTime = .distantPast
         window.level = .statusBar
         window.setFrameOrigin(target)
         setState(.idle, springPop: true)
@@ -4171,18 +4367,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func toggleAutoWalk() {
         autoWalk.toggle()
-        actionEndTime = nil
-        isEscapingText = false
-        escapeTarget = nil
-        walkWaypoints = []
-        wanderTarget = nil
-        peekEndTime = nil
-        skitQueue.removeAll()
-        if autoWalk && !walkFrames.isEmpty {
-            startSmoothWander()
-        } else {
-            setState(.idle)
+        UserDefaults.standard.set(autoWalk, forKey: "autoWalk")
+        if !autoWalk && !isDockedAtEdge && walkTarget == nil {
+            wanderTarget = nil
+            peekEndTime = nil
+            skitQueue.removeAll()
+            if state == .walk || state == .peek || actionEndTime != nil {
+                actionEndTime = nil
+                setState(.idle, springPop: false)
+            }
         }
+        scheduleNextIdleSwitch()
         statusItem.menu = buildMenu(includeEasterEggs: true)
     }
 
@@ -4712,7 +4907,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             setState(.idle)
             triggerSpringImpulse(sx: -0.10, sy: 0.12)
-            scheduleNextIdleSwitch(multiplier: 0.7)
+            scheduleNextIdleSwitch()
             if let q = quotes.randomElement(), !q.isEmpty {
                 showBubble(q, duration: 2.2)
             } else {
@@ -4745,7 +4940,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let speed = hypot(dx, dy)
         lastGlobalMouse = mouse
 
-        guard !isDragging, presentedReminder == nil, state != .typing, !isEscapingText else {
+        guard activityLevel != .still, !isDragging, presentedReminder == nil, state != .typing, walkTarget == nil else {
             return
         }
 
@@ -4770,7 +4965,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         // 2. High-speed cursor swipe startle (disabled in Quiet mode)
-        if activityLevel != .quiet,
+        if !activityLevel.isCalm,
            (state == .idle || state == .walk),
            actionEndTime == nil,
            dist < 95,
@@ -4830,7 +5025,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func triggerRandomAction() {
+    private func triggerRandomAction(showQuote: Bool = true) {
         var actions: [PetState] = []
         if !basketballFrames.isEmpty && activeAction1Weight > 0 {
             for _ in 0..<activeAction1Weight { actions.append(.basketball) }
@@ -4846,14 +5041,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let picked = actions.randomElement() {
             switch picked {
             case .extraAction(let idx):
-                triggerExtraAction(at: idx, showActionQuote: true)
+                triggerExtraAction(at: idx, showActionQuote: showQuote)
                 return
             default:
                 setState(picked)
                 actionEndTime = Date().addingTimeInterval(3.5)
             }
         }
-        if let quote = quotes.randomElement(), !quote.isEmpty {
+        if showQuote, let quote = quotes.randomElement(), !quote.isEmpty {
             showBubble(quote, duration: 2.8)
         }
     }
@@ -4988,7 +5183,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // Organic breathing + subtle grounded walk / typing groove scale
         let breathFreq = (state == .sleep) ? 1.55 : 2.35
-        let breathAmp: CGFloat = (state == .idle || state == .sleep || state == .peek) ? 0.022 : 0.0
+        let breathAmp: CGFloat = (state == .idle || state == .sleep || state == .peek) ? 0.022 * activityLevel.idleMotion : 0.0
         let breath = CGFloat(sin(tick * breathFreq)) * breathAmp
         var liveScaleX: CGFloat = 1.0 - breath * 0.62
         var liveScaleY: CGFloat = 1.0 + breath
@@ -4996,7 +5191,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let strideWave = CGFloat(abs(sin(tick * 6.4 * .pi / 2.0))) - 0.5
             liveScaleX *= (1.0 - strideWave * 0.036)
             liveScaleY *= (1.0 + strideWave * 0.044)
-        } else if state == .typing {
+        } else if state == .typing && !activityLevel.isCalm {
             let beatAmp: CGFloat = currentCombo >= activeRageThreshold ? 0.032 : (currentCombo >= max(15, activeRageThreshold / 2) ? 0.026 : 0.018)
             liveScaleX *= (typingHand == 0 ? (1.0 + beatAmp) : (1.0 - beatAmp * 0.65))
             liveScaleY *= (typingHand == 0 ? (1.0 - beatAmp * 0.85) : (1.0 + beatAmp * 0.85))
@@ -5064,6 +5259,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // 4. Typing, action, skit, and peek timers
         if let tEnd = typingEndTime, now > tEnd {
             typingEndTime = nil
+            if isEscapingText { pendingTypingBurst = false }
             if state == .typing {
                 if pendingTypingBurst {
                     pendingTypingBurst = false
@@ -5101,16 +5297,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 lastActivityTime = now
                 lastHumanActivityTime = now
                 setState(.idle)
-                scheduleNextIdleSwitch(multiplier: 0.55)
+                scheduleNextIdleSwitch()
                 if !activeWakeQuote.isEmpty {
                     showBubble(activeWakeQuote, duration: 2.0)
                 }
             }
-        } else if let sleepThreshold = activeAutoSleepSeconds,
+        } else if !activityLevel.isCalm, let sleepThreshold = activeAutoSleepSeconds,
                   !sleepFrames.isEmpty,
                   state == .idle,
                   !isDragging,
-                  !isEscapingText,
+                  walkTarget == nil,
                   !isDockedAtEdge,
                   skitQueue.isEmpty,
                   now.timeIntervalSince(max(lastActivityTime, lastHumanActivityTime)) > sleepThreshold {
@@ -5128,62 +5324,27 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
 
-        // 6. Autonomous life scheduler paced by activityLevel (wander / edge peek / mini skits / weighted specials)
-        if actionEndTime == nil && typingEndTime == nil && autoWalk && !isDragging && state != .sleep && state != .peek && !isDockedAtEdge && skitQueue.isEmpty && !isEscapingText && now > nextIdleWalkSwitch {
-            if state == .idle {
-                let roll = Double.random(in: 0..<1)
-                let wanderCut: Double
-                let peekCut: Double
-                let skitCut: Double
-                let quoteProb: Double
-                switch activityLevel {
-                case .quiet:
-                    wanderCut = 0.55; peekCut = 0.72; skitCut = 0.86; quoteProb = 0.30
-                case .normal:
-                    wanderCut = 0.56; peekCut = 0.66; skitCut = 0.82; quoteProb = 0.50
-                case .lively:
-                    wanderCut = 0.52; peekCut = 0.64; skitCut = 0.82; quoteProb = 0.65
-                }
-
-                if roll < wanderCut && !walkFrames.isEmpty {
+        // 6. Schedule only spontaneous actions. Manual interactions and text avoidance stay available.
+        if autoWalk && !isDragging && !isDockedAtEdge && walkTarget == nil &&
+            actionEndTime == nil && typingEndTime == nil && skitQueue.isEmpty && now > nextIdleWalkSwitch {
+            if state == .idle, let action = activityLevel.idleAction(roll: Double.random(in: 0..<1)) {
+                scheduleNextIdleSwitch()
+                switch action {
+                case .wander:
                     startSmoothWander()
-                } else if roll < peekCut && !walkFrames.isEmpty {
+                case .peek:
                     startEdgePeek()
-                } else if roll < skitCut && !activeSkits.isEmpty, let skit = activeSkits.randomElement(), !skit.isEmpty {
-                    startSkit(skit)
-                } else {
-                    var specials: [PetState] = []
-                    if !basketballFrames.isEmpty && activeAction1Weight > 0 {
-                        for _ in 0..<activeAction1Weight { specials.append(.basketball) }
-                    }
-                    if !danceFrames.isEmpty && activeAction2Weight > 0 {
-                        for _ in 0..<activeAction2Weight { specials.append(.dance) }
-                    }
-                    for (idx, extra) in extraActions.enumerated() where extra.randomWeight > 0 {
-                        for _ in 0..<extra.randomWeight {
-                            specials.append(.extraAction(idx))
-                        }
-                    }
-                    if let next = specials.randomElement() {
-                        switch next {
-                        case .extraAction(let idx):
-                            let showQuote = Double.random(in: 0..<1) < quoteProb
-                            triggerExtraAction(at: idx, showActionQuote: showQuote)
-                        default:
-                            setState(next)
-                            actionEndTime = now.addingTimeInterval(Double.random(in: 3.0...4.0))
-                            if Double.random(in: 0..<1) < quoteProb, let q = quotes.randomElement(), !q.isEmpty {
-                                showBubble(q, duration: 2.6)
-                            }
-                        }
-                        scheduleNextIdleSwitch()
-                    } else if !walkFrames.isEmpty {
-                        startSmoothWander()
+                case .skit:
+                    if let skit = activeSkits.randomElement(), !skit.isEmpty {
+                        startSkit(skit)
                     } else {
-                        scheduleNextIdleSwitch()
+                        startSmoothWander()
                     }
+                case .special:
+                    let quoteChance = activityLevel == .lively ? 0.65 : 0.25
+                    triggerRandomAction(showQuote: Double.random(in: 0..<1) < quoteChance)
                 }
-            } else if state == .walk && !isEscapingText {
+            } else if state == .walk {
                 wanderTarget = nil
                 peekEndTime = nil
                 setState(.idle)
@@ -5288,6 +5449,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
+        if state.checksTextUnderPet, avoidText, !isCheckingText,
+           actionEndTime == nil, now.timeIntervalSince(lastTextCheckTime) > 3.5 {
+            lastTextCheckTime = now
+            checkUnderSelfAndEscapeAsync()
+        }
+
         func evaluateNaturalBlink() -> Bool {
             guard idleFrames.count > 1 else { return false }
             if tick >= nextBlinkTick && tick < nextBlinkTick + 0.13 {
@@ -5313,8 +5480,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 petView.currentImage = idleFrames[1]
                 petView.trackEyes = false
             } else {
-                petView.currentImage = idleEyesImg ?? idleFrames.first
-                petView.trackEyes = (idleEyesImg != nil)
+                petView.trackEyes = activityLevel != .still && idleEyesImg != nil
+                petView.currentImage = petView.trackEyes ? idleEyesImg : idleFrames.first
             }
             petView.faceLeft = false
 
@@ -5338,37 +5505,34 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 targetTilt = curiousTilt * 0.85 + idleSway
             }
 
+            targetBob *= activityLevel.idleMotion
+            targetTilt *= activityLevel.idleMotion
+
             // Periodic care Easter egg (e.g. every 30 min of active use)
-            if let careId = activeCareActionId,
+            if !activityLevel.isCalm, let careId = activeCareActionId,
                actionEndTime == nil && typingEndTime == nil && !isDragging,
                Date().timeIntervalSince(lastCareTriggerTime) >= activeCareIntervalSeconds {
                 lastCareTriggerTime = Date()
                 _ = triggerActionById(careId, showQuote: true)
             }
 
-            // Periodically check if screen content scrolled/changed under the pet
-            if avoidText && !isCheckingText && now.timeIntervalSince(lastTextCheckTime) > 3.5 {
-                lastTextCheckTime = now
-                checkUnderSelfAndEscapeAsync()
-            }
-
-            // Cross-screen follow: if user's mouse stays on another monitor for > 4s, walk over to join them
-            if followMouseScreen && NSScreen.screens.count > 1 && actionEndTime == nil && typingEndTime == nil {
+            if activityLevel != .still && followMouseScreen && NSScreen.screens.count > 1 && actionEndTime == nil && typingEndTime == nil {
                 if let mouseScreen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }),
                    let petScreen = currentPetScreen(),
                    mouseScreen != petScreen {
                     if let since = mouseOtherScreenSince {
-                        if now.timeIntervalSince(since) > 4.0 {
+                        let delay = activityLevel == .quiet ? 15.0 : 4.0
+                        if now.timeIntervalSince(since) > delay {
                             if hideInFullscreen && isFullscreenAppActive(on: mouseScreen) {
                                 // Skip walking onto a fullscreen display when auto-hide is enabled; re-check in ~1s
-                                mouseOtherScreenSince = now.addingTimeInterval(-3.0)
+                                mouseOtherScreenSince = now.addingTimeInterval(1 - delay)
                             } else {
                                 mouseOtherScreenSince = nil
                                 let vFrame = mouseScreen.visibleFrame
                                 let targetX = max(vFrame.minX + 10, min(vFrame.maxX - window.frame.width - 10, mouse.x - window.frame.width / 2))
                                 let targetY = vFrame.minY + 14
                                 startWalking(to: NSPoint(x: targetX, y: targetY), on: mouseScreen)
-                                if Double.random(in: 0..<1) < 0.35, let q = crossScreenQuotes.randomElement(), !q.isEmpty {
+                                if !activityLevel.isCalm, Double.random(in: 0..<1) < 0.35, let q = crossScreenQuotes.randomElement(), !q.isEmpty {
                                     showBubble(q, duration: 2.0)
                                 }
                             }
@@ -5381,20 +5545,31 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
         case .peek:
+            if let target = walkTarget, var position = textWalkPosition {
+                let delta = target.y - position.y
+                position.y += max(-walkStep, min(walkStep, delta))
+                window.setFrameOrigin(position)
+                textWalkPosition = position
+                if abs(delta) <= walkStep {
+                    walkTarget = nil
+                    textWalkPosition = nil
+                    lastTextCheckTime = now
+                }
+            }
             if evaluateNaturalBlink() {
                 petView.currentImage = idleFrames[1]
                 petView.trackEyes = false
             } else {
-                petView.currentImage = idleEyesImg ?? idleFrames.first
-                petView.trackEyes = (idleEyesImg != nil)
+                petView.trackEyes = activityLevel != .still && idleEyesImg != nil
+                petView.currentImage = petView.trackEyes ? idleEyesImg : idleFrames.first
             }
             petView.faceLeft = false
             // Tuck body gently behind screen edge while keeping enough of the head/body clearly visible
             let edgeOffset = (window.frame.width - petSize) / 2.0 + petSize * 0.28
             targetPeekShift = peekOnRightEdge ? edgeOffset : -edgeOffset
             let peekBreath = CGFloat(sin(tick * 2.1))
-            targetTilt = (peekOnRightEdge ? 20.0 : -20.0) + peekBreath * 1.6
-            targetBob = activeFloatIdle ? (peekBreath * 2.4) : ((peekBreath + 1.0) * 0.8)
+            targetTilt = (peekOnRightEdge ? 20.0 : -20.0) + peekBreath * 1.6 * activityLevel.idleMotion
+            targetBob = (activeFloatIdle ? (peekBreath * 2.4) : ((peekBreath + 1.0) * 0.8)) * activityLevel.idleMotion
         case .walk:
             let walkFPS = activeFloatIdle ? 5.0 : 6.4
             let idx = frameIndex(count: walkFrames.count, fps: walkFPS, pingPong: false)
@@ -5404,31 +5579,35 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 : CGFloat(abs(sin(tick * walkFPS * .pi / 2.0)) * 2.9)
 
             // 1. Escaping text or cross-screen summoned path (60fps step)
-            if isEscapingText, let target = escapeTarget {
-                var origin = window.frame.origin
+            if let target = walkTarget {
+                var origin = textWalkPosition ?? window.frame.origin
                 let dx = target.x - origin.x
                 let dy = target.y - origin.y
                 let dist = hypot(dx, dy)
-                if dist <= 3.5 {
+                if dist <= walkStep {
                     window.setFrameOrigin(target)
                     if !walkWaypoints.isEmpty {
-                        escapeTarget = walkWaypoints.removeFirst()
+                        walkTarget = walkWaypoints.removeFirst()
                     } else {
-                        isEscapingText = false
-                        escapeTarget = nil
+                        let resumeTyping = isEscapingText && typingEndTime != nil
+                        if isEscapingText { lastTextCheckTime = now }
+                        textWalkPosition = nil
+                        walkTarget = nil
                         scheduleNextIdleSwitch()
-                        if Double.random(in: 0..<1) < 0.30, triggerActionById(activeEscapeDoneActionId, showQuote: true) {
+                        if resumeTyping {
+                            setState(.typing, springPop: false)
+                        } else if !activityLevel.isCalm, Double.random(in: 0..<1) < 0.30, triggerActionById(activeEscapeDoneActionId, showQuote: true) {
                             // Trigger post-escape Easter egg
                         } else {
                             setState(.idle)
-                            petView.currentImage = idleEyesImg ?? idleFrames.first
+                            petView.currentImage = idleFrames.first
                             petView.faceLeft = false
                         }
                     }
                 } else {
-                    let speed: CGFloat = 1.4
-                    origin.x += (dx / dist) * speed
-                    origin.y += (dy / dist) * speed
+                    origin.x += (dx / dist) * walkStep
+                    origin.y += (dy / dist) * walkStep
+                    if isEscapingText { textWalkPosition = origin }
                     if abs(dy) > abs(dx) {
                         let frames = dy > 0 ? moveUpFrames : moveDownFrames
                         let fIdx = frameIndex(count: frames.count, fps: walkFPS, pingPong: false)
@@ -5467,7 +5646,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                     let progress = max(0.0, min(1.0, 1.0 - Double(dist / max(1.0, wanderStartDist))))
                     let ease = sin(progress * .pi)
-                    let speed = CGFloat(0.55 + 0.90 * ease)
+                    let speed = CGFloat(0.55 + 0.90 * ease) * (activityLevel == .quiet ? 0.6 : 1)
                     origin.x += (dx / dist) * speed
                     origin.y += (dy / dist) * speed
                     direction = dx >= 0 ? 1.0 : -1.0
@@ -5543,7 +5722,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             targetBob = CGFloat(sin(tick * 1.45) * 2.4)
             targetTilt = CGFloat(sin(tick * 0.95) * 2.2)
         case .typing:
-            let isRage = currentCombo >= activeRageThreshold
+            let isRage = !activityLevel.isCalm && currentCombo >= activeRageThreshold
             let isWarmup = !isRage && currentCombo >= max(15, activeRageThreshold / 2)
             if isRage {
                 petView.rageComboCount = currentCombo
@@ -5593,6 +5772,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     targetBob = (typingHand == 0 ? 1.5 : 0.0)
                     targetTilt = (typingHand == 0 ? -1.5 : 1.5)
                 }
+            }
+            if activityLevel.isCalm {
+                targetBob = 0
+                targetTilt = 0
+                targetShakeX = 0
             }
         }
 
@@ -5673,6 +5857,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        mirrorPetView.alphaValue = petView.alphaValue
         mirrorPetView.currentImage = petView.currentImage
         mirrorPetView.faceLeft = petView.faceLeft
         mirrorPetView.bobOffset = petView.bobOffset
@@ -5779,13 +5964,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let sinT = sin(invTheta)
 
         return obs.compactMap { o -> CGRect? in
-            let b = o.boundingBox
-            let corners = [
-                CGPoint(x: b.minX, y: b.minY),
-                CGPoint(x: b.maxX, y: b.minY),
-                CGPoint(x: b.maxX, y: b.maxY),
-                CGPoint(x: b.minX, y: b.maxY)
-            ]
+            // Invert Vision's text quadrilateral before taking bounds. Rotating the
+            // axis-aligned bounding box back would include empty space beside a line.
+            let corners = [o.topLeft, o.topRight, o.bottomRight, o.bottomLeft]
             var minNX: CGFloat = 1, maxNX: CGFloat = 0
             var minNY: CGFloat = 1, maxNY: CGFloat = 0
             for c in corners {
@@ -5870,14 +6051,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func checkUnderSelfAndEscapeAsync() {
         guard #available(macOS 14.0, *) else { return }
-        guard !screenCaptureFailed, CGPreflightScreenCaptureAccess(), let screen = (window.screen ?? NSScreen.main), !isCheckingText else { return }
+        guard avoidText, !isDragging, !isHiddenForFullscreen, walkTarget == nil,
+              state.checksTextUnderPet, actionEndTime == nil, presentedReminder == nil,
+              !screenCaptureFailed, CGPreflightScreenCaptureAccess(), let screen = (window.screen ?? NSScreen.main), !isCheckingText else { return }
         let sFrame = screen.frame
-        let vFrame = screen.visibleFrame
+        let vFrame = safeVisibleFrame(for: screen)
         let targetDisplayID = displayID(for: screen)
         let winFrame = window.frame
         let winNum = CGWindowID(window.windowNumber)
         let mirrorWinNum = mirrorWindow != nil ? CGWindowID(mirrorWindow.windowNumber) : 0
-        let curPetSize = petSize
+        let layout = PetTextLayout(window: winFrame, size: petSize, peekRight: state == .peek ? peekOnRightEdge : nil)
+        let scanLevel = activityLevel
         isCheckingText = true
 
         Task(priority: .utility) {
@@ -5894,7 +6078,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.logDebug("SCShareableContent failed, pausing screen capture: \(error.localizedDescription)")
                 return
             }
-            guard let display = content.displays.first(where: { $0.displayID == targetDisplayID }) ?? content.displays.first else {
+            guard let display = content.displays.first(where: { $0.displayID == targetDisplayID }) else {
                 return
             }
 
@@ -5912,27 +6096,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
             var textRects = self.detectTextRectsInAppKit(cgImg: cgImg, screenFrame: sFrame)
 
-            func overlapArea(at appKitOrigin: NSPoint) -> CGFloat {
-                let body = CGRect(
-                    x: appKitOrigin.x + winFrame.width / 2 - curPetSize * 0.42,
-                    y: appKitOrigin.y + 6,
-                    width: curPetSize * 0.84,
-                    height: curPetSize * 0.88
-                )
-                var area: CGFloat = 0
-                for tr in textRects {
-                    let inter = body.intersection(tr)
-                    if !inter.isNull {
-                        area += inter.width * inter.height
-                    }
-                }
-                return area
-            }
-
-            var curOverlap = overlapArea(at: winFrame.origin)
+            var curOverlap = layout.overlap(textRects, at: winFrame.origin)
             // Fallback for diagonal/tilted text (e.g. 45°-65° chart labels): only run rotated OCR when local crop actually has detail
             if curOverlap <= 30 {
-                let petCenter = CGPoint(x: winFrame.midX, y: winFrame.minY + 6 + curPetSize * 0.44)
+                let petCenter = CGPoint(x: layout.body.midX, y: layout.body.midY)
                 let probeRect = CGRect(x: petCenter.x - 160, y: petCenter.y - 160, width: 320, height: 320)
                 if let (probeCG, probeAppKit) = self.cropCGImage(cgImg, appKitRect: probeRect, in: sFrame),
                    self.hasVisualDetail(in: probeCG) {
@@ -5940,7 +6107,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         + self.detectTextRectsRotated(cgImg: probeCG, screenFrame: probeAppKit, degrees: 45)
                     if !tiltedLocal.isEmpty {
                         textRects.append(contentsOf: tiltedLocal)
-                        curOverlap = overlapArea(at: winFrame.origin)
+                        curOverlap = layout.overlap(textRects, at: winFrame.origin)
                         // If tilted text is indeed under the pet, scan a wider 900x900 neighborhood so we don't step onto adjacent tilted labels
                         if curOverlap > 30 {
                             let wideRect = CGRect(x: petCenter.x - 450, y: petCenter.y - 450, width: 900, height: 900)
@@ -5952,51 +6119,50 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                 }
             }
-            guard curOverlap > 30 else { return }
-
-            // Search 2D grid around current position for the nearest spot with ZERO text overlap
-            var bestPoint: NSPoint? = nil
-            var bestScore: Double = Double.greatestFiniteMagnitude
-            let step: CGFloat = 48
-            let minX = vFrame.minX
-            let maxX = vFrame.maxX - winFrame.width
-            let minY = vFrame.minY
-            let maxY = vFrame.maxY - winFrame.height
-
-            var y = minY
-            while y <= maxY {
-                var x = minX
-                while x <= maxX {
-                    let cand = NSPoint(x: x, y: y)
-                    let dist = hypot(x - winFrame.origin.x, y - winFrame.origin.y)
-                    if dist >= 40 && dist <= 750 {
-                        let ov = overlapArea(at: cand)
-                        let score = Double(ov) * 20.0 + Double(dist)
-                        if score < bestScore {
-                            bestScore = score
-                            bestPoint = cand
-                        }
-                    }
-                    x += step
-                }
-                y += step
+            let blocked = curOverlap > 30
+            let stayPut = scanLevel == .still && layout.peekRight == nil
+            let target = blocked && !stayPut ? layout.nearestClearOrigin(in: vFrame, avoiding: textRects) : nil
+            DispatchQueue.main.async {
+                // Typing can start or finish while Vision runs without changing the pet's footprint.
+                guard self.activityLevel == scanLevel, self.state.checksTextUnderPet,
+                      (self.state == .peek ? self.peekOnRightEdge : nil) == layout.peekRight,
+                      self.actionEndTime == nil, self.walkTarget == nil,
+                      self.window.frame == winFrame, self.avoidText, !self.isDragging,
+                      !self.isHiddenForFullscreen, self.presentedReminder == nil else { return }
+                self.applyTextAvoidance(blocked: blocked, target: target)
             }
+        }
+    }
 
-            if let target = bestPoint {
-                DispatchQueue.main.async {
-                    self.escapeTarget = target
-                    self.isEscapingText = true
-                    self.wanderTarget = nil
-                    self.peekEndTime = nil
-                    self.skitQueue.removeAll()
-                    self.setState(.walk)
-                    self.actionEndTime = nil
-                    self.nextIdleWalkSwitch = Date().addingTimeInterval(15.0)
-                    if Double.random(in: 0..<1) < 0.35, let q = self.escapeQuotes.randomElement(), !q.isEmpty {
-                        self.showBubble(q, duration: 2.0)
-                    }
-                }
-            }
+    private func cancelTextAvoidance() {
+        guard isEscapingText else { return }
+        walkTarget = nil
+        textWalkPosition = nil
+        if state == .walk {
+            setState(typingEndTime == nil ? .idle : .typing, springPop: false)
+            scheduleNextIdleSwitch()
+        }
+    }
+
+    private func applyTextAvoidance(blocked: Bool, target: CGPoint?) {
+        // Only dim the content. The window visibility watchdog must keep the panel itself opaque.
+        let opacity: CGFloat = blocked && target == nil ? 0.25 : 1
+        if petView.alphaValue != opacity {
+            petView.alphaValue = opacity
+            syncCrossScreenMirror()
+        }
+        guard let target else { return }
+        let wasTyping = state == .typing
+        if state != .peek {
+            setState(.walk)
+            wanderTarget = nil
+            skitQueue.removeAll()
+        }
+        walkTarget = target
+        textWalkPosition = window.frame.origin
+        if state == .walk, !wasTyping, !activityLevel.isCalm,
+           Double.random(in: 0..<1) < 0.35, let q = escapeQuotes.randomElement(), !q.isEmpty {
+            showBubble(q, duration: 2.0)
         }
     }
 
@@ -6028,7 +6194,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let selfDense = await self.measureEdgeDensity(filter: filter, rect: CGRect(x: selfX, y: sampleY_cg, width: sampleW, height: sampleH), displayFrame: display.frame)
             if selfDense <= 0.004 {
                 DispatchQueue.main.async {
-                    self.isEscapingText = false
+                    self.textWalkPosition = nil
                     self.state = .idle
                     self.nextIdleWalkSwitch = Date().addingTimeInterval(Double.random(in: 15.0...25.0))
                 }
@@ -6103,10 +6269,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let textRects = self.detectTextRectsInAppKit(cgImg: cgImg, screenFrame: aheadBoxAppKit)
             if !textRects.isEmpty {
                 DispatchQueue.main.async {
-                    guard self.state == .walk && !self.isEscapingText else { return }
+                    guard self.avoidText, !self.isDragging, self.state == .walk && self.walkTarget == nil else { return }
+                    if self.wanderTarget != nil {
+                        self.peekEndTime = nil
+                        self.setState(.idle, springPop: false)
+                        self.scheduleNextIdleSwitch()
+                        return
+                    }
                     self.direction *= -1
-                    self.wanderTarget = nil
-                    self.peekEndTime = nil
                     self.petView.faceLeft = self.direction < 0
                 }
             }
@@ -6217,6 +6387,7 @@ struct AIRecentCompleted {
     let id: String
     let title: String
     let completedAt: Date
+    var duration: TimeInterval? = nil
 }
 
 enum AgyCLIStatus: Equatable {
@@ -6266,7 +6437,8 @@ struct CodexSnapshot {
     var buckets: [AIQuotaBucket] = []
     var quotaRecordedAt: Date? = nil
     var runningSessions: [AIRunningSession] = []
-    var lastCompleted: AIRecentCompleted? = nil
+    var completedSessions: [String: AIRecentCompleted] = [:]
+    var lastCompleted: AIRecentCompleted? { completedSessions.values.max { $0.completedAt < $1.completedAt } }
     var dailyTokens: AIDailyTokenUsage = AIDailyTokenUsage()
 
     var isInstalled: Bool { hasApp || cliPath != nil || hasDataDir }
@@ -6310,7 +6482,8 @@ struct TraeSnapshot {
     var hookStatus: AgyHookStatus = .notInstalled
     var isProcessRunning: Bool = false
     var runningSessions: [AIRunningSession] = []
-    var lastCompleted: AIRecentCompleted? = nil
+    var completedSessions: [String: AIRecentCompleted] = [:]
+    var lastCompleted: AIRecentCompleted? { completedSessions.values.max { $0.completedAt < $1.completedAt } }
 
     var isInstalled: Bool { hasApp || cliPath != nil || hasDataDir }
 }
@@ -6334,7 +6507,7 @@ final class AIAgentMonitor {
 
     private(set) var snapshot: AIMonitorSnapshot = AIMonitorSnapshot()
     var onSnapshotChanged: ((AIMonitorSnapshot) -> Void)?
-    var onSessionCompleted: ((AIProviderKind, String) -> Void)?
+    var onSessionsCompleted: (([(AIProviderKind, String)]) -> Void)?
     var onLowQuotaWarning: ((AIProviderKind, AIQuotaBucket) -> Void)?
 
     var alertsEnabled: Bool {
@@ -6364,9 +6537,11 @@ final class AIAgentMonitor {
         let cwd: String
         let model: String
         let isRunning: Bool
-        let isCompleted: Bool
+        let completedAt: Date?
+        let duration: TimeInterval?
         let phase: String
         let startedAt: Date
+        let quotaRecordedAt: Date?
         let planType: String?
         let creditsText: String?
         let buckets: [AIQuotaBucket]
@@ -6415,9 +6590,7 @@ final class AIAgentMonitor {
     private var hasCompletedInitialScan: Bool = false
 
     // Completion & low-quota dedup state
-    private var prevRunningCodex: [String: (title: String, firstSeen: Date)] = [:]
     private var prevRunningAgy: [String: (title: String, firstSeen: Date)] = [:]
-    private var prevRunningTrae: [String: (title: String, firstSeen: Date)] = [:]
     private var warnedQuotaKeys: Set<String> = []
 
     // MARK: - Paths
@@ -6983,19 +7156,18 @@ final class AIAgentMonitor {
             self.onSnapshotChanged?(combined)
 
             if self.hasCompletedInitialScan {
-                for (provider, title) in completedEvents {
-                    self.onSessionCompleted?(provider, title)
-                    // Debounced quota refresh after an Antigravity turn completes
-                    if provider == .antigravity,
-                       combined.antigravity.cliStatus.binaryPath != nil,
-                       !self.isFetchingAgyQuota,
-                       Date().timeIntervalSince(self.lastAgyQuotaFetchTime) >= 35.0 {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
-                            self?.fetchAntigravityQuotaAsync()
-                        }
+                self.checkLowQuotaWarnings(for: combined)
+                if !completedEvents.isEmpty {
+                    self.onSessionsCompleted?(completedEvents)
+                }
+                if completedEvents.contains(where: { $0.0 == .antigravity }),
+                   combined.antigravity.cliStatus.binaryPath != nil,
+                   !self.isFetchingAgyQuota,
+                   Date().timeIntervalSince(self.lastAgyQuotaFetchTime) >= 35.0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
+                        self?.fetchAntigravityQuotaAsync()
                     }
                 }
-                self.checkLowQuotaWarnings(for: combined)
             } else {
                 self.hasCompletedInitialScan = true
             }
@@ -7006,22 +7178,38 @@ final class AIAgentMonitor {
         }
     }
 
+    static func completionMessage(_ sessions: [(AIProviderKind, String)]) -> String {
+        if sessions.count == 1, let (provider, title) = sessions.first {
+            let shortTitle = title.count > 12 ? String(title.prefix(12)) + "…" : title
+            return shortTitle.isEmpty ? "\(provider.displayName) 任务跑完啦 ✅" : "\(provider.displayName)「\(shortTitle)」完工 ✅"
+        }
+        let names = AIProviderKind.allCases.filter { provider in
+            sessions.contains { $0.0 == provider }
+        }.map(\.displayName).joined(separator: "、")
+        return "\(names) 共 \(sessions.count) 个任务完工 ✅"
+    }
+
     private func detectCompletionsAndUpdatePrev(newSnap: AIMonitorSnapshot) -> [(AIProviderKind, String)] {
         var finished: [(AIProviderKind, String)] = []
-        let now = Date()
+        let now = newSnap.lastCheckedAt
 
-        // Codex transitions
-        let curCodexIds = Set(newSnap.codex.runningSessions.map { $0.id })
-        for (id, info) in prevRunningCodex where !curCodexIds.contains(id) {
-            if now.timeIntervalSince(info.firstSeen) >= 4.0 {
-                finished.append((.codex, info.title))
+        // Match explicit finish events, even when a long task disappeared from the running list.
+        func collect(_ completed: [String: AIRecentCompleted], previous: [String: AIRecentCompleted],
+                     runningBefore: [AIRunningSession]) {
+            for (id, done) in completed {
+                guard done.completedAt > (previous[id]?.completedAt ?? .distantPast) else { continue }
+                let running = runningBefore.first { $0.id == id }
+                // A buffered log can flush after the previous scan's timestamp.
+                guard done.completedAt > snapshot.lastCheckedAt ||
+                      done.completedAt >= (running?.updatedAt ?? .distantFuture) else { continue }
+                if let duration = done.duration, duration < 4.0 { continue }
+                finished.append((done.provider, running?.title ?? done.title))
             }
         }
-        var nextCodex: [String: (title: String, firstSeen: Date)] = [:]
-        for s in newSnap.codex.runningSessions {
-            nextCodex[s.id] = (s.title, prevRunningCodex[s.id]?.firstSeen ?? s.startedAt)
-        }
-        prevRunningCodex = nextCodex
+        collect(newSnap.codex.completedSessions, previous: snapshot.codex.completedSessions,
+                runningBefore: snapshot.codex.runningSessions)
+        collect(newSnap.trae.completedSessions, previous: snapshot.trae.completedSessions,
+                runningBefore: snapshot.trae.runningSessions)
 
         // Antigravity transitions
         let curAgyIds = Set(newSnap.antigravity.runningSessions.map { $0.id })
@@ -7035,19 +7223,6 @@ final class AIAgentMonitor {
             nextAgy[s.id] = (s.title, prevRunningAgy[s.id]?.firstSeen ?? s.startedAt)
         }
         prevRunningAgy = nextAgy
-
-        // Trae transitions
-        let curTraeIds = Set(newSnap.trae.runningSessions.map { $0.id })
-        for (id, info) in prevRunningTrae where !curTraeIds.contains(id) {
-            if now.timeIntervalSince(info.firstSeen) >= 4.0 {
-                finished.append((.trae, info.title))
-            }
-        }
-        var nextTrae: [String: (title: String, firstSeen: Date)] = [:]
-        for s in newSnap.trae.runningSessions {
-            nextTrae[s.id] = (s.title, prevRunningTrae[s.id]?.firstSeen ?? s.startedAt)
-        }
-        prevRunningTrae = nextTrae
 
         return finished
     }
@@ -7115,24 +7290,19 @@ final class AIAgentMonitor {
         loadCodexSessionIndexIfNeeded(path: codexDir + "/session_index.jsonl")
 
         let sessionsRoot = codexDir + "/sessions"
-        snap.dailyTokens = computeCodexDailyTokens(sessionsRoot: sessionsRoot, now: now, force: forceEnvCheck)
-        let recentFiles = findRecentCodexRolloutFiles(root: sessionsRoot, limit: 12)
-        guard !recentFiles.isEmpty else { return snap }
+        let files = rolloutFiles(root: sessionsRoot)
+        snap.dailyTokens = computeCodexDailyTokens(files: files, now: now, force: forceEnvCheck)
 
         var running: [AIRunningSession] = []
-        var latestCompleted: AIRecentCompleted? = nil
-        var foundQuota = false
-
-        for entry in recentFiles {
+        for entry in files.prefix(12) {
             guard let parsed = parseCodexRolloutCached(path: entry.path, mtime: entry.mtime, size: entry.size) else {
                 continue
             }
-            if !foundQuota && !parsed.buckets.isEmpty {
+            if let recordedAt = parsed.quotaRecordedAt, recordedAt > (snap.quotaRecordedAt ?? .distantPast) {
                 snap.buckets = parsed.buckets
                 snap.planType = parsed.planType
                 snap.creditsText = parsed.creditsText
-                snap.quotaRecordedAt = parsed.mtime
-                foundQuota = true
+                snap.quotaRecordedAt = recordedAt
             }
             let title = codexTitleById[parsed.sessionId]
                 ?? (parsed.cwd.isEmpty ? "Codex 会话" : (parsed.cwd as NSString).lastPathComponent)
@@ -7150,20 +7320,14 @@ final class AIAgentMonitor {
                     startedAt: parsed.startedAt,
                     updatedAt: parsed.mtime
                 ))
-            } else if parsed.isCompleted {
-                if latestCompleted == nil || parsed.mtime > latestCompleted!.completedAt {
-                    latestCompleted = AIRecentCompleted(
-                        provider: .codex,
-                        id: parsed.sessionId,
-                        title: title,
-                        completedAt: parsed.mtime
-                    )
-                }
+            } else if let completedAt = parsed.completedAt {
+                snap.completedSessions[parsed.sessionId] = AIRecentCompleted(
+                    provider: .codex, id: parsed.sessionId, title: title, completedAt: completedAt, duration: parsed.duration
+                )
             }
         }
 
         snap.runningSessions = running.sorted { $0.updatedAt > $1.updatedAt }
-        snap.lastCompleted = latestCompleted
         return snap
     }
 
@@ -7187,35 +7351,26 @@ final class AIAgentMonitor {
         codexTitleById = map
     }
 
-    private func findRecentCodexRolloutFiles(root: String, limit: Int) -> [(path: String, mtime: Date, size: UInt64)] {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: root) else { return [] }
-        // Fast hierarchical walk: only inspect latest 2 years -> latest 2 months -> latest 6 days
-        let years = ((try? fm.contentsOfDirectory(atPath: root)) ?? []).filter { $0.count == 4 && Int($0) != nil }.sorted(by: >).prefix(2)
-        var collected: [(path: String, mtime: Date, size: UInt64)] = []
-        for y in years {
-            let yDir = "\(root)/\(y)"
-            let months = ((try? fm.contentsOfDirectory(atPath: yDir)) ?? []).filter { Int($0) != nil }.sorted(by: >).prefix(3)
-            for m in months {
-                let mDir = "\(yDir)/\(m)"
-                let days = ((try? fm.contentsOfDirectory(atPath: mDir)) ?? []).filter { Int($0) != nil }.sorted(by: >).prefix(8)
-                for d in days {
-                    let dDir = "\(mDir)/\(d)"
-                    let files = ((try? fm.contentsOfDirectory(atPath: dDir)) ?? []).filter { $0.hasSuffix(".jsonl") }
-                    for f in files {
-                        let p = "\(dDir)/\(f)"
-                        if let attrs = try? fm.attributesOfItem(atPath: p),
-                           let mt = attrs[.modificationDate] as? Date {
-                            let sz = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
-                            collected.append((p, mt, sz))
-                        }
-                    }
-                    if collected.count >= limit * 2 { break }
-                }
-                if collected.count >= limit * 2 { break }
-            }
+    private struct RolloutFile {
+        let path: String
+        let mtime: Date
+        let size: UInt64
+    }
+
+    // A resumed thread keeps its creation-day directory. Rank files only after visiting all dates.
+    private func rolloutFiles(root: String) -> [RolloutFile] {
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
+        guard let entries = FileManager.default.enumerator(
+            at: URL(fileURLWithPath: root), includingPropertiesForKeys: Array(keys),
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+        var files: [RolloutFile] = []
+        for case let url as URL in entries where url.pathExtension == "jsonl" {
+            guard let values = try? url.resourceValues(forKeys: keys),
+                  let mtime = values.contentModificationDate, let size = values.fileSize else { continue }
+            files.append(RolloutFile(path: url.path, mtime: mtime, size: UInt64(size)))
         }
-        return Array(collected.sorted { $0.mtime > $1.mtime }.prefix(limit))
+        return files.sorted { $0.mtime > $1.mtime }
     }
 
     private func parseCodexRolloutCached(path: String, mtime: Date, size: UInt64) -> ParsedCodexFile? {
@@ -7236,8 +7391,8 @@ final class AIAgentMonitor {
         var model = ""
         var startedAt = mtime
 
-        if let headStr = String(data: headData, encoding: .utf8) {
-            for line in headStr.split(separator: "\n").prefix(6) {
+        if !headData.isEmpty {
+            for line in String(decoding: headData, as: UTF8.self).split(separator: "\n").prefix(6) {
                 guard let d = line.data(using: .utf8),
                       let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { continue }
                 if (obj["type"] as? String) == "session_meta",
@@ -7260,7 +7415,8 @@ final class AIAgentMonitor {
         let offset = size > tailLen ? (size - tailLen) : 0
         try? fh.seek(toOffset: offset)
         let tailData = (try? fh.readToEnd()) ?? Data()
-        let tailStr = String(data: tailData, encoding: .utf8) ?? ""
+        // A byte-range read can start partway through a Chinese character.
+        let tailStr = String(decoding: tailData, as: UTF8.self)
         var lines = tailStr.split(separator: "\n", omittingEmptySubsequences: true)
         if offset > 0 && !lines.isEmpty {
             lines.removeFirst() // Drop potentially partial first line
@@ -7268,8 +7424,11 @@ final class AIAgentMonitor {
 
         var lastLifecycleType: String? = nil
         var lastLifecycleSub: String? = nil
+        var completedAt: Date?
+        var duration: TimeInterval?
         var lastToolName: String = ""
         var lastRateLimits: [String: Any]? = nil
+        var quotaRecordedAt: Date?
 
         for rawLine in lines.reversed() {
             guard let d = rawLine.data(using: .utf8),
@@ -7278,12 +7437,14 @@ final class AIAgentMonitor {
             let payload = obj["payload"] as? [String: Any]
             let subType = (payload?["type"] as? String) ?? ""
 
-            if lastRateLimits == nil {
-                if let rl = payload?["rate_limits"] as? [String: Any] {
-                    lastRateLimits = rl
-                } else if let rl = obj["rate_limits"] as? [String: Any] {
-                    lastRateLimits = rl
-                }
+            if lastRateLimits == nil,
+               let rl = (payload?["rate_limits"] ?? obj["rate_limits"]) as? [String: Any],
+               (rl["limit_id"] as? String ?? "codex") == "codex",
+               ["primary", "secondary"].contains(where: { (rl[$0] as? [String: Any])?["used_percent"] is NSNumber }),
+               let timestamp = (obj["timestamp"] ?? payload?["timestamp"]) as? String,
+               let date = Self.parseISO8601(timestamp) {
+                lastRateLimits = rl
+                quotaRecordedAt = date
             }
 
             if model.isEmpty, let m = payload?["model"] as? String, !m.isEmpty {
@@ -7291,10 +7452,14 @@ final class AIAgentMonitor {
             }
 
             if lastLifecycleType == nil {
-                let isNoise = (topType == "token_usage_record") || (topType == "event_msg" && subType == "token_count")
+                let isNoise = topType == "event_msg" && (subType == "token_count" || subType == "thread_settings_applied")
                 if !isNoise && (topType == "event_msg" || topType == "response_item") {
                     lastLifecycleType = topType
                     lastLifecycleSub = subType
+                    if topType == "event_msg" && subType == "task_complete" {
+                        completedAt = (obj["timestamp"] as? String).flatMap(Self.parseISO8601) ?? mtime
+                        duration = (payload?["duration_ms"] as? Double).map { $0 / 1000 }
+                    }
                     if let nm = payload?["name"] as? String { lastToolName = nm }
                 }
             }
@@ -7305,8 +7470,8 @@ final class AIAgentMonitor {
         }
 
         let terminalSubtypes: Set<String> = ["task_complete", "turn_aborted", "session_closed", "error"]
-        let isCompleted = (lastLifecycleType == "event_msg" && terminalSubtypes.contains(lastLifecycleSub ?? ""))
-        let isRunning = (lastLifecycleType != nil) && !isCompleted
+        let isTerminal = lastLifecycleType == "event_msg" && terminalSubtypes.contains(lastLifecycleSub ?? "")
+        let isRunning = lastLifecycleType != nil && !isTerminal
 
         let phase: String
         if isRunning {
@@ -7351,6 +7516,12 @@ final class AIAgentMonitor {
                     creditsText = "额外余额：\(balance)"
                 }
             }
+        } else if offset > 0, let previous = codexFileCache[path], size > previous.size {
+            // Large tool output can displace the last quota event from the tail.
+            quotaRecordedAt = previous.quotaRecordedAt
+            planType = previous.planType
+            creditsText = previous.creditsText
+            buckets = previous.buckets
         }
 
         let parsed = ParsedCodexFile(
@@ -7360,9 +7531,11 @@ final class AIAgentMonitor {
             cwd: cwd,
             model: model,
             isRunning: isRunning,
-            isCompleted: isCompleted,
+            completedAt: completedAt,
+            duration: duration,
             phase: phase,
             startedAt: startedAt,
+            quotaRecordedAt: quotaRecordedAt,
             planType: planType,
             creditsText: creditsText,
             buckets: buckets
@@ -7680,7 +7853,6 @@ final class AIAgentMonitor {
 
         // Layer 1: Real-time IDE Hook sessions from agent-sessions/trae-*.json
         var runningById: [String: AIRunningSession] = [:]
-        var latestCompleted: AIRecentCompleted? = nil
 
         if let files = try? fm.contentsOfDirectory(atPath: Self.sessionsStoreDir) {
             for f in files where f.hasPrefix("trae-") && f.hasSuffix(".json") {
@@ -7715,12 +7887,13 @@ final class AIAgentMonitor {
                 } else if status == "idle" {
                     if now.timeIntervalSince(updatedAt) > 7 * 86400 {
                         try? fm.removeItem(atPath: p)
-                    } else if latestCompleted == nil || updatedAt > latestCompleted!.completedAt {
-                        latestCompleted = AIRecentCompleted(
+                    } else {
+                        snap.completedSessions[sid] = AIRecentCompleted(
                             provider: .trae,
                             id: sid,
                             title: title,
-                            completedAt: updatedAt
+                            completedAt: updatedAt,
+                            duration: (obj["startedAt"] as? Double).map { updatedEpoch - $0 }
                         )
                     }
                 }
@@ -7729,14 +7902,11 @@ final class AIAgentMonitor {
 
         // Layer 2: Passive trae-cli rollout logs (~/.trae/cli/sessions & ~/.trae-cn/cli/sessions)
         let cliRoots = [home + "/.trae/cli", home + "/.trae-cn/cli"]
-        var sessionRoots: [String] = []
         for cliRoot in cliRoots {
             loadTraeSessionIndexIfNeeded(path: cliRoot + "/session_index.jsonl")
             let sRoot = cliRoot + "/sessions"
             if fm.fileExists(atPath: sRoot) {
-                sessionRoots.append(sRoot)
-                let recentFiles = findRecentCodexRolloutFiles(root: sRoot, limit: 12)
-                for entry in recentFiles {
+                for entry in rolloutFiles(root: sRoot).prefix(12) {
                     guard let parsed = parseCodexRolloutCached(path: entry.path, mtime: entry.mtime, size: entry.size) else { continue }
                     if runningById[parsed.sessionId] != nil { continue }
                     let age = now.timeIntervalSince(entry.mtime)
@@ -7755,133 +7925,103 @@ final class AIAgentMonitor {
                             startedAt: parsed.startedAt,
                             updatedAt: entry.mtime
                         )
-                    } else if parsed.isCompleted {
-                        if latestCompleted == nil || entry.mtime > latestCompleted!.completedAt {
-                            latestCompleted = AIRecentCompleted(
-                                provider: .trae,
-                                id: parsed.sessionId,
-                                title: title,
-                                completedAt: entry.mtime
-                            )
-                        }
+                    } else if let completedAt = parsed.completedAt,
+                              completedAt > (snap.completedSessions[parsed.sessionId]?.completedAt ?? .distantPast) {
+                        snap.completedSessions[parsed.sessionId] = AIRecentCompleted(
+                            provider: .trae, id: parsed.sessionId, title: title, completedAt: completedAt, duration: parsed.duration
+                        )
                     }
                 }
             }
         }
 
-        // Layer 3: Passive Trae Desktop detection (renderer.log + ai-agent database.db-wal)
-        // Fallback for Trae CN / Trae Desktop sessions where IDE hooks don't fire (e.g. pre-existing windows).
+        // Desktop fallback uses stream events, not background model refreshes or database writes.
         if snap.isProcessRunning && runningById.isEmpty {
             let desktopEditions: [(label: String, dir: String)] = [
                 ("Trae CN", home + "/Library/Application Support/Trae CN"),
                 ("Trae", home + "/Library/Application Support/Trae")
             ]
             for edition in desktopEditions where fm.fileExists(atPath: edition.dir) {
-                if let detected = detectTraeDesktopActivity(label: edition.label, appSupportDir: edition.dir, now: now) {
-                    runningById[detected.id] = detected
+                let events = detectTraeDesktopActivity(label: edition.label, appSupportDir: edition.dir, now: now)
+                for (id, done) in events.completed where done.completedAt > (snap.completedSessions[id]?.completedAt ?? .distantPast) {
+                    snap.completedSessions[id] = done
+                }
+                for (id, session) in events.running where session.startedAt > (snap.completedSessions[id]?.completedAt ?? .distantPast) {
+                    runningById[id] = session
                 }
             }
         }
 
         snap.runningSessions = Array(runningById.values).sorted { $0.updatedAt > $1.updatedAt }
-        snap.lastCompleted = latestCompleted
         return snap
     }
 
-    private func detectTraeDesktopActivity(label: String, appSupportDir: String, now: Date) -> AIRunningSession? {
+    private struct TraeDesktopEvents {
+        var running: [String: AIRunningSession] = [:]
+        var completed: [String: AIRecentCompleted] = [:]
+    }
+
+    private func detectTraeDesktopActivity(label: String, appSupportDir: String, now: Date) -> TraeDesktopEvents {
         let fm = FileManager.default
-        let walPath = appSupportDir + "/ModularData/ai-agent/database.db-wal"
-        var walMTime: Date? = nil
-        if let attrs = try? fm.attributesOfItem(atPath: walPath),
-           let mtime = attrs[.modificationDate] as? Date {
-            walMTime = mtime
-        }
-        let walAge = walMTime.map { now.timeIntervalSince($0) } ?? .infinity
-
-        // Find the most recently modified renderer.log under logs/<session>/window*/renderer.log
+        // A background refresh can make an unrelated window's log the newest one.
         let logsRoot = appSupportDir + "/logs"
-        var latestLogPath: String? = nil
-        var latestLogMTime: Date? = nil
-
-        if let sessionDirs = try? fm.contentsOfDirectory(atPath: logsRoot) {
-            // Session directories are named YYYYMMDDTHHMMSS; check the newest 3 by name descending.
-            let candidates = sessionDirs.filter { !$0.hasPrefix(".") }.sorted(by: >).prefix(3)
-            for sessionDir in candidates {
-                let sessionPath = logsRoot + "/" + sessionDir
-                guard let subdirs = try? fm.contentsOfDirectory(atPath: sessionPath) else { continue }
-                for sub in subdirs where sub.hasPrefix("window") {
-                    let logPath = sessionPath + "/" + sub + "/renderer.log"
-                    guard let attrs = try? fm.attributesOfItem(atPath: logPath),
-                          let mtime = attrs[.modificationDate] as? Date else { continue }
-                    if latestLogMTime == nil || mtime > latestLogMTime! {
-                        latestLogMTime = mtime
-                        latestLogPath = logPath
-                    }
-                }
+        var events = TraeDesktopEvents()
+        guard let sessionDirs = try? fm.contentsOfDirectory(atPath: logsRoot) else { return events }
+        for sessionDir in sessionDirs.filter({ !$0.hasPrefix(".") }).sorted(by: >).prefix(3) {
+            let sessionPath = logsRoot + "/" + sessionDir
+            guard let subdirs = try? fm.contentsOfDirectory(atPath: sessionPath) else { continue }
+            for sub in subdirs where sub.hasPrefix("window") {
+                let path = sessionPath + "/" + sub + "/renderer.log"
+                guard let attrs = try? fm.attributesOfItem(atPath: path),
+                      let modified = attrs[.modificationDate] as? Date,
+                      now.timeIntervalSince(modified) <= 600,
+                      let fh = FileHandle(forReadingAtPath: path) else { continue }
+                defer { try? fh.close() }
+                let size = fh.seekToEndOfFile()
+                let tailSize: UInt64 = 64 * 1024
+                try? fh.seek(toOffset: size > tailSize ? size - tailSize : 0)
+                let text = String(decoding: fh.readDataToEndOfFile(), as: UTF8.self)
+                let window = Self.parseTraeDesktopEvents(text, label: label, now: now)
+                events.running.merge(window.running) { $0.startedAt > $1.startedAt ? $0 : $1 }
+                events.completed.merge(window.completed) { $0.completedAt > $1.completedAt ? $0 : $1 }
             }
         }
+        return events
+    }
 
-        var latestAITime: Date? = nil
-        var phase = "AI 任务运行中…"
+    private static func parseTraeDesktopEvents(_ text: String, label: String, now: Date) -> TraeDesktopEvents {
+        var events = TraeDesktopEvents()
+        let title = "\(label) 桌面会话"
+        for line in text.split(separator: "\n") {
+            guard line.contains("[trae-chat-core]") else { continue }
+            let started = line.contains("[StreamDomainService] Stream started ") ||
+                          line.contains("[StreamDomainService] Resuming stream ")
+            let done = line.contains("[DoneHandler] Stream done event received ")
+            let finalized = line.contains("[StreamDomainService] Stream finalized ")
+            guard started || done || finalized,
+                  let space = line.firstIndex(of: " "), let time = parseISO8601(String(line[..<space])),
+                  let brace = line.firstIndex(of: "{"),
+                  let obj = try? JSONSerialization.jsonObject(with: Data(line[brace...].utf8)) as? [String: Any],
+                  let id = obj["sessionId"] as? String, !id.isEmpty else { continue }
 
-        if let logPath = latestLogPath,
-           let logMTime = latestLogMTime,
-           now.timeIntervalSince(logMTime) <= 95.0,
-           let fh = FileHandle(forReadingAtPath: logPath) {
-            defer { try? fh.close() }
-            let tailSize: UInt64 = 24 * 1024
-            let fileSize = fh.seekToEndOfFile()
-            if fileSize > tailSize {
-                fh.seek(toFileOffset: fileSize - tailSize)
+            if started {
+                guard now.timeIntervalSince(time) <= 600 else { continue }
+                events.running[id] = AIRunningSession(
+                    provider: .trae, id: id, title: title, workspace: "", model: "",
+                    phase: "思考 / 生成中…", sourceTag: "日志", startedAt: time, updatedAt: time
+                )
             } else {
-                fh.seek(toFileOffset: 0)
-            }
-            let data = fh.readDataToEndOfFile()
-            if let text = String(data: data, encoding: .utf8) {
-                let lines = text.split(separator: "\n", omittingEmptySubsequences: true)
-                for rawLine in lines.reversed() {
-                    let line = String(rawLine)
-                    let isToolcall = line.contains("toolcall ") || line.contains("toolcall.")
-                    let isChatCore = line.contains("[trae-chat-core]")
-                    let isAIAgent = line.contains("ai-agent") || line.contains("ai_agent") || line.contains("ChatAgent")
-                    guard isToolcall || isChatCore || isAIAgent else { continue }
-
-                    // Parse leading ISO8601 timestamp (first whitespace-separated token)
-                    if let spaceIdx = line.firstIndex(of: " "),
-                       let ts = Self.parseISO8601(String(line[..<spaceIdx])) {
-                        latestAITime = ts
-                    } else {
-                        latestAITime = logMTime
-                    }
-
-                    if line.contains("check_toolhost_command_status") || line.contains("run_command") || line.contains("execute_command") {
-                        phase = "执行命令中…"
-                    } else if isToolcall {
-                        phase = "调用工具中…"
-                    } else {
-                        phase = "思考 / 生成中…"
-                    }
-                    break
+                let running = events.running.removeValue(forKey: id)
+                // Trae also finalizes cancelled streams. Only a successful done event confirms completion.
+                if done, obj["status"] as? String == "completed" {
+                    events.completed[id] = AIRecentCompleted(
+                        provider: .trae, id: id, title: title, completedAt: time,
+                        duration: running.map { time.timeIntervalSince($0.startedAt) }
+                    )
                 }
             }
         }
-
-        let aiLogAge = latestAITime.map { now.timeIntervalSince($0) } ?? .infinity
-        let isActive = (aiLogAge <= 35.0) || (aiLogAge <= 90.0 && walAge <= 15.0) || (walAge <= 12.0)
-        guard isActive else { return nil }
-
-        let updatedAt = [latestAITime, walMTime].compactMap { $0 }.max() ?? now
-        return AIRunningSession(
-            provider: .trae,
-            id: "trae-desktop:\(label)",
-            title: "\(label) 桌面会话",
-            workspace: "",
-            model: "",
-            phase: phase,
-            sourceTag: "日志",
-            startedAt: updatedAt,
-            updatedAt: updatedAt
-        )
+        return events
     }
 
     private func loadTraeSessionIndexIfNeeded(path: String) {
@@ -7902,7 +8042,7 @@ final class AIAgentMonitor {
         }
     }
 
-    private func computeCodexDailyTokens(sessionsRoot: String, now: Date, force: Bool) -> AIDailyTokenUsage {
+    private func computeCodexDailyTokens(files: [RolloutFile], now: Date, force: Bool) -> AIDailyTokenUsage {
         let startOfToday = Calendar.current.startOfDay(for: now)
         let dayKey = Self.localDayKey(for: now)
         rolloverTokenCachesIfNeeded(dayKey: dayKey)
@@ -7911,38 +8051,8 @@ final class AIAgentMonitor {
         }
         lastCodexTokenScanTime = now
 
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: sessionsRoot) else {
-            cachedCodexDailyTokens = AIDailyTokenUsage()
-            return cachedCodexDailyTokens
-        }
-
-        var todayFiles: [(path: String, mtime: Date, size: UInt64)] = []
-        let years = ((try? fm.contentsOfDirectory(atPath: sessionsRoot)) ?? []).filter { $0.count == 4 && Int($0) != nil }.sorted(by: >).prefix(2)
-        for y in years {
-            let yDir = "\(sessionsRoot)/\(y)"
-            let months = ((try? fm.contentsOfDirectory(atPath: yDir)) ?? []).filter { Int($0) != nil }.sorted(by: >).prefix(2)
-            for m in months {
-                let mDir = "\(yDir)/\(m)"
-                let days = ((try? fm.contentsOfDirectory(atPath: mDir)) ?? []).filter { Int($0) != nil }.sorted(by: >).prefix(5)
-                for d in days {
-                    let dDir = "\(mDir)/\(d)"
-                    let files = ((try? fm.contentsOfDirectory(atPath: dDir)) ?? []).filter { $0.hasSuffix(".jsonl") }
-                    for f in files {
-                        let p = "\(dDir)/\(f)"
-                        if let attrs = try? fm.attributesOfItem(atPath: p),
-                           let mt = attrs[.modificationDate] as? Date,
-                           mt >= startOfToday {
-                            let sz = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
-                            todayFiles.append((p, mt, sz))
-                        }
-                    }
-                }
-            }
-        }
-
         var total = AIDailyTokenUsage()
-        for entry in todayFiles {
+        for entry in files.prefix(while: { $0.mtime >= startOfToday }) {
             if let hit = codexDailyTokenCache[entry.path],
                hit.dayKey == dayKey && hit.mtime == entry.mtime && hit.size == entry.size {
                 total.add(hit.usage)
@@ -7957,20 +8067,23 @@ final class AIAgentMonitor {
     }
 
     private func parseCodexFileDailyTokens(path: String, startOfToday: Date) -> AIDailyTokenUsage {
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
-              let text = String(data: data, encoding: .utf8) else {
-            return AIDailyTokenUsage()
-        }
+        // Skip large messages and tool output before decoding JSON on the quota scan queue.
+        guard let file = fopen(path, "r") else { return AIDailyTokenUsage() }
+        var buffer: UnsafeMutablePointer<CChar>?
+        var capacity = 0
+        defer { free(buffer); fclose(file) }
         var usage = AIDailyTokenUsage()
         var prevTotalIn: Int64 = 0
         var prevTotalCached: Int64 = 0
         var prevTotalOut: Int64 = 0
         var sawCumulative = false
 
-        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: true) {
-            guard rawLine.contains("token_count") || rawLine.contains("token_usage_record") else { continue }
-            guard let d = rawLine.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { continue }
+        while true {
+            let length = getline(&buffer, &capacity, file)
+            guard length > 0, let line = buffer else { break }
+            guard strstr(line, "\"token_count\"") != nil || strstr(line, "\"token_usage_record\"") != nil else { continue }
+            let data = Data(bytes: line, count: length)
+            guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
             let topType = (obj["type"] as? String) ?? ""
             let payload = obj["payload"] as? [String: Any]
             let subType = (payload?["type"] as? String) ?? ""
@@ -8771,7 +8884,7 @@ final class AIMonitorPanelController: NSObject, NSWindowDelegate {
         return row
     }
 
-    private func makeQuotaBlock(buckets: [AIQuotaBucket], width: CGFloat) -> NSView {
+    private func makeQuotaBlock(buckets: [AIQuotaBucket], width: CGFloat, recordedAt: Date? = nil) -> NSView {
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -8783,7 +8896,8 @@ final class AIMonitorPanelController: NSObject, NSWindowDelegate {
         for b in buckets {
             if b.groupName != lastGroup {
                 lastGroup = b.groupName
-                let gl = NSTextField(labelWithString: b.groupName)
+                let age = recordedAt.map { " · \(AIAgentMonitor.formatRelativeAgo($0))记录" } ?? ""
+                let gl = NSTextField(labelWithString: b.groupName + age)
                 gl.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
                 gl.textColor = .secondaryLabelColor
                 stack.addArrangedSubview(gl)
@@ -8891,7 +9005,7 @@ final class AIMonitorPanelController: NSObject, NSWindowDelegate {
         inner.addArrangedSubview(makeHeaderRow(title: "Codex", statusText: statusText, statusColor: statusColor, width: innerW))
 
         if !c.buckets.isEmpty {
-            inner.addArrangedSubview(makeQuotaBlock(buckets: c.buckets, width: innerW))
+            inner.addArrangedSubview(makeQuotaBlock(buckets: c.buckets, width: innerW, recordedAt: c.quotaRecordedAt))
         }
         if let cred = c.creditsText, !cred.isEmpty {
             let credLbl = NSTextField(labelWithString: cred)
